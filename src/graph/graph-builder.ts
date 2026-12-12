@@ -8,12 +8,14 @@ import { IntColumn } from '../util/int-column.js'
 
 import type { GraphForm, GraphKind, GraphSpec } from './graph-spec.js'
 import type { GraphWrittenRecord } from './graph-layout.js'
-import type { GraphRecordReader } from './graph-records.js'
+import type { GraphRecord, GraphRecordReader } from './graph-records.js'
 import type {
+  NativeDocumentRecords,
   NativeEngine,
   NativeMark,
   NativeNumbering,
   NativeReached,
+  NativeRows,
   NativeStore,
   NativeUnknown,
 } from '../query/graph-query-native.js'
@@ -317,20 +319,14 @@ class StoredView {
   // By string id less one.
   private readonly texts: string[] = []
 
-  constructor(
-    private readonly spec: GraphSpec,
-    private readonly native: NativeStore,
-  ) {}
+  constructor(private readonly spec: GraphSpec) {}
 
   get size(): number {
     return this.kinds.length
   }
 
-  sync(size: number): void {
-    if (this.size >= size) {
-      return
-    }
-    const { kinds, forms, strings, lists } = this.native.rows(this.size)
+  // The engine's rows past this view's, and its texts past this view's.
+  append({ kinds, forms, strings, lists }: NativeRows, texts: readonly string[]): void {
     let string = 0
     let list = 0
     for (let at = 0; at < kinds.length; at++) {
@@ -351,8 +347,23 @@ class StoredView {
     if (string !== strings.length || list !== lists.length) {
       throw new Error("The engine's rows do not match the spec")
     }
-    for (const text of this.native.texts(this.texts.length + 1)) {
+    for (const text of texts) {
       this.texts.push(text)
+    }
+  }
+
+  get textCount(): number {
+    return this.texts.length
+  }
+
+  record(node: number): GraphRecord {
+    const kind = graphKindAt(this.spec, this.kinds.at(node))
+    const form = this.formOf(node)
+    return {
+      kind,
+      form,
+      strings: kind.strings.map((_, column) => this.string(node, column)),
+      lists: form.slots.map((_, slot) => Array.from(this.targetsOf(node, slot))),
     }
   }
 
@@ -397,6 +408,25 @@ class StoredView {
   }
 }
 
+/** A document's node records as read, each target its position. */
+export async function graphDocumentRecords<T>(
+  spec: GraphSpec,
+  doc: Uint8Array | string,
+  refuse: (rule: string, message: string) => Error,
+  read: (record: GraphRecord) => T,
+): Promise<T[]> {
+  const bytes = graphTextBytes(doc)
+  let records: NativeDocumentRecords
+  try {
+    records = await engine().recordsOf(spec.native, bytes)
+  } catch (error) {
+    throw engineError(error, refuse)
+  }
+  const view = new StoredView(spec)
+  view.append(records.rows, records.texts)
+  return Array.from({ length: view.size }, (_, node) => read(view.record(node)))
+}
+
 /** Nodes are stored, merged, numbered and written by the Rust engine. */
 export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilderInput> {
   readonly spec: GraphSpec
@@ -419,7 +449,7 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   ) {
     this.spec = bound.spec
     this.native = new (engine().NativeStore)(bound.spec.native)
-    this.view = new StoredView(bound.spec, this.native)
+    this.view = new StoredView(bound.spec)
   }
 
   get size(): number {
@@ -443,7 +473,9 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
     if (!Number.isInteger(node) || node < 0 || node >= this.held) {
       throw new Error(`No node ${node}`)
     }
-    this.view.sync(node + 1)
+    if (this.view.size <= node) {
+      this.view.append(this.native.rows(this.view.size), this.native.texts(this.view.textCount + 1))
+    }
     return this.view.kindOf(node)
   }
 
@@ -472,16 +504,8 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   }
 
   readStored(node: number): Stored {
-    const kind = graphKindAt(this.spec, this.kindIndexOf(node))
-    const form = this.view.formOf(node)
-    return this.bound.inputOf(
-      graphRecordReader({
-        kind,
-        form,
-        strings: kind.strings.map((_, column) => this.view.string(node, column)),
-        lists: form.slots.map((_, slot) => Array.from(this.view.targetsOf(node, slot))),
-      }),
-    )
+    this.kindIndexOf(node)
+    return this.bound.inputOf(graphRecordReader(this.view.record(node)))
   }
 
   refuse(rule: string, message: string): never {

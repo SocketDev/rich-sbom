@@ -1,6 +1,6 @@
 import { GRAPH_HEADER_MEMBERS, graphKindAt } from './graph-spec.js'
 
-import type { GraphBreak, GraphKind, GraphSpec } from './graph-spec.js'
+import type { GraphBreak, GraphSpec } from './graph-spec.js'
 
 /**
  * A micrograph's records by block (§3). Node records are numbered across the
@@ -108,21 +108,6 @@ export function graphLayout(spec: GraphSpec, doc: unknown): GraphLayout | GraphB
   }
 }
 
-/** Each node block's kind, and each of its records' positions, in order. */
-export function* graphLayoutNodes(
-  layout: GraphLayout,
-): Generator<{ readonly kind: GraphKind; readonly position: number }> {
-  const { spec, starts, counts } = layout
-  for (const index of spec.blocks) {
-    const kind = graphKindAt(spec, index)
-    const start = starts[index] ?? 0
-    const end = start + (counts[index] ?? 0)
-    for (let position = start; position < end; position++) {
-      yield { kind, position }
-    }
-  }
-}
-
 function jsonTypeOf(value: unknown): string {
   if (value === null || value === undefined) {
     return `${value}`
@@ -131,31 +116,4 @@ function jsonTypeOf(value: unknown): string {
     return 'an array'
   }
   return typeof value === 'object' ? 'an object' : `a ${typeof value}`
-}
-
-function graphKindOfPosition(layout: GraphLayout, position: number): number {
-  const { spec, starts, counts } = layout
-  for (const kind of spec.blocks) {
-    const start = starts[kind] ?? 0
-    if (position >= start && position < start + (counts[kind] ?? 0)) {
-      return kind
-    }
-  }
-  return -1
-}
-
-/** A record's place as a reader names it: its block's record type and its index there. */
-export type GraphRecordPlace = { readonly block: string; readonly at: number }
-
-export function graphNodePlace(layout: GraphLayout, position: number): GraphRecordPlace {
-  const kind = graphKindOfPosition(layout, position)
-  return {
-    block: layout.spec.kinds[kind]?.name ?? '',
-    at: position - (layout.starts[kind] ?? 0),
-  }
-}
-
-export function graphNodeNamed(layout: GraphLayout, position: number): string {
-  const { block, at } = graphNodePlace(layout, position)
-  return `${block} ${at}`
 }

@@ -41,6 +41,8 @@ export type NativeNumbering = { readonly order: Int32Array; readonly counts: Uin
 
 export type NativeMark = { readonly size: number; readonly strings: number }
 
+export type NativeDocumentRecords = { readonly rows: NativeRows; readonly texts: string[] }
+
 // Rows from a size on: kinds, forms, each row's kind's string columns as string ids (0 for none),
 // and each of its form's lists by length and targets.
 export type NativeRows = {
@@ -320,6 +322,9 @@ export type GraphQueryNative = {
   // change until it settles. Throws `text:` for text that is no JSON, has an I-JSON break or
   // nests past `GRAPH_MAX_DEPTH`.
   coreProblemsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeProblem[]>
+  // A document's node records as read, each target its position; refuses the first record a
+  // reader refuses.
+  recordsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeDocumentRecords>
   NativeLockfileWorkspace: new (flags: number) => NativeLockfileWorkspace
   // Flag bits in the order `flags` lists the spec's lockfileForm flags.
   NativeLockfileWriter: new (store: NativeStore, flags: string[]) => NativeLockfileWriter

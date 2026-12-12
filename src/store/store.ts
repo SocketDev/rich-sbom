@@ -5,9 +5,9 @@ import {
 import {
   GraphBuilder,
   graphDocument,
+  graphDocumentRecords,
 } from '../graph/graph-builder.js'
-import { graphLayout, graphLayoutNodes } from '../graph/graph-layout.js'
-import { graphRecordReader, parseGraphRecord } from '../graph/graph-records.js'
+import { graphRecordReader } from '../graph/graph-records.js'
 import {
   microSBOMNodeInputOf,
   microSBOMNodeWithHost,
@@ -71,10 +71,6 @@ function refusal(rule: string, message: string): MicroSBOMRecordError {
   return new MicroSBOMRecordError(known, message)
 }
 
-function refuse(rule: string, message: string): never {
-  throw refusal(rule, message)
-}
-
 const MICRO_SBOM_BUILDER: GraphBuilderSpec<MicroSBOMKind, StoredInput> = {
   spec: SPEC,
   kinds: MICRO_SBOM_KINDS,
@@ -133,14 +129,6 @@ export async function composeMicroSBOMs<P>(
 }
 
 /** A document's nodes in order, reading only the members §3 names. */
-export function microSBOMNodesOf(doc: unknown): StoredInput[] {
-  const layout = graphLayout(SPEC, doc)
-  if ('rule' in layout) {
-    return refuse(layout.rule, `${layout.rule}: ${layout.detail}`)
-  }
-  return [...graphLayoutNodes(layout)].map(({ kind, position }) =>
-    microSBOMNodeInputOf(
-      graphRecordReader(parseGraphRecord(layout, kind, position, refuse)),
-    ),
-  )
+export async function microSBOMNodesOf(doc: Uint8Array | string): Promise<StoredInput[]> {
+  return graphDocumentRecords(SPEC, doc, refusal, record => microSBOMNodeInputOf(graphRecordReader(record)))
 }

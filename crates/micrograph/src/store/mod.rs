@@ -168,14 +168,9 @@ impl Store {
         self.builder.records()
     }
 
-    pub(crate) fn resolve(&self, symbol: crate::util::interner::Symbol) -> &str {
-        self.builder.records().resolve(symbol)
-    }
-
     /// The texts of the string ids from `from` on; ids start at 1, the empty string's.
     pub fn texts(&self, from: usize) -> impl Iterator<Item = &str> {
-        (from.max(1)..=self.string_count())
-            .map(|id| self.resolve(crate::util::interner::Symbol::from_first_seen(id as u32)))
+        self.builder.records().texts(from)
     }
 
     /// An input as `Builder::commit` takes it, naming only stored nodes.
