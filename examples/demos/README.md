@@ -20,7 +20,7 @@ Then open http://127.0.0.1:4960/demos; `--port` picks another.
 | What | Limit |
 |---|---|
 | Each tile run | 10⁷ steps, 20 ms, 32 MiB held (`TILE_LIMITS`) |
-| All tiles | 100 ms per second of their turns' wall time, builds included (`TILE_SHARE_MS`); a turn that cannot start within 2 s is skipped |
+| All tiles | 100 ms per second of their ticks' wall time (`TILE_SHARE_MS`); a tile's one-time setup takes a turn but not the share; a turn that cannot start within 2 s is skipped |
 | A tile's document | 4 MiB (`TILE_DOCUMENT_BYTES`) |
 | A full view | no cap; tile ticks wait while one of its requests runs |
 
