@@ -3,7 +3,7 @@ import { request } from 'node:http'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { TILE_DOCUMENT_BYTES, TILE_LIMITS } from './demo.ts'
-import { DEMOS, Scheduler, TILE_SHARE_MS, startGallery } from './server.ts'
+import { DEMOS, Scheduler, TILE_DEFER_MS, TILE_SHARE_MS, startGallery } from './server.ts'
 
 import type { Demo, TileAsk } from './demo.ts'
 import type { Gallery } from './server.ts'
@@ -55,22 +55,35 @@ describe('the gallery with every demo', () => {
     expect((await fetch(new URL(`demos/${DEMOS[0]?.id ?? ''}`, gallery.url))).status).toBe(200)
   })
 
-  it('ticks every tile within the tile limits', async () => {
-    for (const demo of DEMOS) {
-      const setup = await fetch(new URL(`gallery/api/setup/${demo.id}`, gallery.url))
-      expect(setup.status).toBe(200)
-      const answer: unknown = await setup.json()
-      if (typeof answer === 'object' && answer !== null && 'missing' in answer) {
-        continue
-      }
-      const ticked: unknown = await (await fetch(new URL(`gallery/api/tick/${demo.id}`, gallery.url))).json()
-      expect(isTicked(ticked)).toBe(true)
-      if (isTicked(ticked)) {
-        expect(ticked.queries).toBeGreaterThan(0)
-        // A 20 ms wall-clock limit may refuse on a loaded runner; steps and memory never may.
-        expect(ticked.refused.filter(kind => kind !== 'time')).toEqual([])
+  // Asks again while deferred, as the page does.
+  async function answered(path: string): Promise<unknown> {
+    for (;;) {
+      const response = await fetch(new URL(path, gallery.url))
+      expect(response.status).toBe(200)
+      const answer: unknown = await response.json()
+      if (typeof answer !== 'object' || answer === null || !('deferred' in answer)) {
+        return answer
       }
     }
+  }
+
+  async function tickedOnce(demo: Demo): Promise<void> {
+    const answer = await answered(`gallery/api/setup/${demo.id}`)
+    if (typeof answer === 'object' && answer !== null && 'missing' in answer) {
+      return
+    }
+    const ticked = await answered(`gallery/api/tick/${demo.id}`)
+    expect(isTicked(ticked)).toBe(true)
+    if (isTicked(ticked)) {
+      expect(ticked.queries).toBeGreaterThan(0)
+      // A 20 ms wall-clock limit may refuse on a loaded runner; steps and memory never may.
+      expect(ticked.refused.filter(kind => kind !== 'time')).toEqual([])
+    }
+  }
+
+  // Every tile asks at once, as on the page; each one's setup and tick may each wait out a deferral.
+  it('ticks every tile within the tile limits', { timeout: DEMOS.length * 2 * TILE_DEFER_MS }, async () => {
+    await Promise.all(DEMOS.map(tickedOnce))
     const meter: unknown = await (await fetch(new URL('gallery/api/meter', gallery.url))).json()
     expect(meter).toMatchObject({ share: { ms: TILE_SHARE_MS }, open: null })
   })
@@ -208,6 +221,13 @@ describe('the scheduler', () => {
     expect(await scheduler.turn(async () => 'ran')).toBeUndefined()
     finish()
     await long
+  })
+
+  it('does not hold tiles back for an uncharged turn', async () => {
+    const scheduler = new Scheduler()
+    await scheduler.turn(() => new Promise(resolve => setTimeout(resolve, TILE_SHARE_MS + 10)), false)
+    expect(scheduler.spentMs()).toBe(0)
+    expect(await scheduler.turn(async () => 'ran')).toBe('ran')
   })
 
   it('runs nothing beside a full view', async () => {

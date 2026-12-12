@@ -19,8 +19,8 @@ export const DEMOS: readonly Demo[] = [interactive, trainTracks, lightning]
 /** Milliseconds per second the tiles' turns may take together; an open full view is not capped. */
 export const TILE_SHARE_MS = 100
 const WINDOW_MS = 5000
-// A turn that cannot start this soon is answered as deferred, so tiles never queue up behind a busy engine.
-const DEFER_MS = 2000
+/** A turn that cannot start this soon is answered as deferred, so tiles never queue up behind a busy engine. */
+export const TILE_DEFER_MS = 2000
 
 type Timed = { readonly at: number }
 
@@ -59,8 +59,11 @@ export class Scheduler {
   private running = false
   private timer: NodeJS.Timeout | undefined
 
-  /** Runs `work` in turn, or answers undefined when its turn did not come within `DEFER_MS`. */
-  turn<T>(work: () => Promise<T>): Promise<T | undefined> {
+  /**
+   * Runs `work` in turn, or answers undefined when its turn did not come within `TILE_DEFER_MS`.
+   * An uncharged turn, such as a tile's one-time setup, does not count against the share.
+   */
+  turn<T>(work: () => Promise<T>, charged = true): Promise<T | undefined> {
     return new Promise<T | undefined>((resolve, reject) => {
       const job: Job = {
         start: () => {
@@ -71,7 +74,9 @@ export class Scheduler {
             .then(work)
             .finally(() => {
               const at = performance.now()
-              this.spent.push({ at, ms: at - started })
+              if (charged) {
+                this.spent.push({ at, ms: at - started })
+              }
               this.running = false
               this.drain()
             })
@@ -81,7 +86,7 @@ export class Scheduler {
       const deferred = setTimeout(() => {
         this.queue.splice(this.queue.indexOf(job), 1)
         resolve(undefined)
-      }, DEFER_MS)
+      }, TILE_DEFER_MS)
       this.queue.push(job)
       this.drain()
     })
@@ -309,7 +314,7 @@ export async function startGallery(demos: readonly Demo[] = DEMOS, port = 0): Pr
         return
       }
       if (request.method === 'GET' && what === 'setup' && asked !== undefined) {
-        const tile = await scheduler.turn(asked.tile)
+        const tile = await scheduler.turn(asked.tile, false)
         json(response, tile === undefined ? { deferred: true } : 'missing' in tile ? { missing: tile.missing } : { setup: tile.setup })
         return
       }
