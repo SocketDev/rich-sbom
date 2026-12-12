@@ -728,6 +728,37 @@ describe('an overlay set', () => {
     ).toThrow(new GraphSpecError('Spec overlay x.value.alternatives: are not in code-unit order'))
   })
 
+  it.each([
+    ['the set', { overlays: [], version: 1 }, 'Spec overlay set: has a member version it does not know'],
+    [
+      'an overlay',
+      { overlays: [{ name: 'x', subject: 'package', value: { type: 'true' }, merge: 'agree' }] },
+      'Spec overlay x: has a member merge it does not know',
+    ],
+    [
+      'a named type',
+      { types: { T: { type: 'string', items: { type: 'string' } } }, overlays: [] },
+      'Spec type T: has a member items it does not know',
+    ],
+    [
+      'a ref',
+      { overlays: [{ name: 'x', subject: 'package', value: { ref: 'T', description: 'a' } }] },
+      'Spec overlay x.value: has a member description it does not know',
+    ],
+    [
+      'an unknown kind',
+      { overlays: [{ name: 'x', subject: 'package', value: { type: 'later', items: { type: 'string' } } }] },
+      'Spec overlay x.value: has no value type',
+    ],
+  ])('refuses a member %s does not have', (_, set, message) => {
+    expect(() => compileOverlaySet(set, ['package'])).toThrow(new GraphSpecError(message))
+  })
+
+  it('reads a named type with a description', () => {
+    const set = compileOverlaySet({ types: { T: { type: 'string', description: 'a text' } }, overlays: [] }, ['package'])
+    expect(set.types).toEqual([{ name: 'T', description: 'a text', value: { type: 'string' } }])
+  })
+
   it('refuses a / in a shared type name', () => {
     expect(() =>
       compileOverlaySet({ types: { 'a/b': { type: 'string' } }, shared: ['a/b'], overlays: [] }, ['package']),
