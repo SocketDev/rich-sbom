@@ -10,6 +10,7 @@ use crate::overlay::records::ChunkRecord;
 use crate::overlay::types::{Type, ValueType};
 use crate::util::js::number;
 use crate::util::xxh32::xxh32;
+use crate::work::Fail;
 
 // §8 Chunks.
 pub const CHUNK_INLINE: usize = 8;
@@ -142,9 +143,17 @@ enum Leaf {
     Symbols { width: usize },
 }
 
+// A leaf gives its items up to the tree read and decodes them again for a
+// later one, so read trees do not stay decoded.
+enum Items {
+    Leaf(Option<Vec<Decoded>>),
+    Index(Vec<usize>),
+}
+
 struct Chunk {
     reference: Rc<ChunkRef>,
-    items: Rc<Vec<Decoded>>,
+    items: Items,
+    count: usize,
     bytes: usize,
     height: usize,
     full: bool,
@@ -188,6 +197,8 @@ pub struct RecordReader<'a> {
     used: f64,
     lists: ChunkCache,
     columns: HashMap<usize, ChunkCache>,
+    // Records next to each other often share a tree.
+    last: Option<(CacheOf, usize, Rc<Vec<Decoded>>)>,
 }
 
 // Decodes a leaf chunk's elements, given its value and its position.
@@ -210,6 +221,7 @@ impl<'a> RecordReader<'a> {
             used: 0.0,
             lists: ChunkCache::default(),
             columns: HashMap::default(),
+            last: None,
         }
     }
 
@@ -607,9 +619,9 @@ impl<'a> RecordReader<'a> {
     ) -> Read<(Rc<Vec<Decoded>>, Rc<ChunkRef>)> {
         let at = self.chunk(spot, root, before, leaf, of)?;
         let chunk = &self.cache(of).chunks[&at];
-        let (items, reference, bytes, height, right) = (
-            chunk.items.clone(),
+        let (reference, count, bytes, height, right) = (
             chunk.reference.clone(),
+            chunk.count,
             chunk.bytes,
             chunk.height,
             chunk.right,
@@ -618,10 +630,53 @@ impl<'a> RecordReader<'a> {
             .value_at(at)
             .and_then(|value| self.pool.as_array(value))
             .map_or(0, <[Id]>::len);
-        if !right || in_place_sized(items.len() as f64, || bytes) || (height > 0 && children < 2) {
+        if !right || in_place_sized(count as f64, || bytes) || (height > 0 && children < 2) {
             return refused("O4", spot, "is not chunked as §8 says");
         }
+        if let Some((last_of, last_at, items)) = &self.last
+            && *last_of == of
+            && *last_at == at
+        {
+            return Ok((items.clone(), reference));
+        }
+        let items = self.tree_items(at, leaf, of)?;
+        self.last = Some((of, at, items.clone()));
         Ok((items, reference))
+    }
+
+    fn tree_items(
+        &mut self,
+        at: usize,
+        leaf: &mut Leaves<'_, 'a>,
+        of: CacheOf,
+    ) -> Read<Rc<Vec<Decoded>>> {
+        let mut found = Vec::new();
+        let mut pending = vec![at];
+        while let Some(at) = pending.pop() {
+            let held = match &mut self
+                .cache(of)
+                .chunks
+                .get_mut(&at)
+                .map(|chunk| &mut chunk.items)
+            {
+                Some(Items::Index(children)) => {
+                    pending.extend(children.iter().rev());
+                    continue;
+                }
+                Some(Items::Leaf(items)) => items.take(),
+                None => return Err(Fail::Error(format!("No chunk read at {at}")).into()),
+            };
+            let items = match held {
+                Some(items) => items,
+                None => leaf(self, self.value_at(at), at)?,
+            };
+            if found.is_empty() {
+                found = items;
+            } else {
+                found.extend(items);
+            }
+        }
+        Ok(Rc::new(found))
     }
 
     fn known(&mut self, spot: &str, position: Id, of: CacheOf) -> Option<usize> {
@@ -701,7 +756,8 @@ impl<'a> RecordReader<'a> {
                     at,
                     Chunk {
                         reference,
-                        items: Rc::new(items),
+                        count: items.len(),
+                        items: Items::Leaf(Some(items)),
                         bytes,
                         height: 0,
                         full: inner && ends,
@@ -761,18 +817,16 @@ impl<'a> RecordReader<'a> {
                     .collect::<Vec<_>>()
                     .join(",")
             );
-            let mut items = Vec::new();
-            for chunk in &chunks {
-                items.extend(chunk.items.iter().cloned());
-            }
             let bytes = chunks.iter().map(|chunk| chunk.bytes).sum();
+            let count = chunks.iter().map(|chunk| chunk.count).sum();
             cache.chunks.insert(
                 at,
                 Chunk {
                     reference: Rc::new(ChunkRef {
                         digest: sha256(&text),
                     }),
-                    items: Rc::new(items),
+                    items: Items::Index(children),
+                    count,
                     bytes,
                     height,
                     full,

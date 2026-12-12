@@ -829,9 +829,13 @@ function overlayCases(): ValidateCase[] {
   const two = exampleWith([[flaw()], undefined, [flaw({ id: 'EX-2' })], undefined, undefined])
   const many = words('alias-', 400)
   const chunked = exampleWith(at(2, [flaw({ aliases: many })]))
+  const sharedChunks = exampleWith(at(2, [flaw({ aliases: many }), flaw({ id: 'EX-2', aliases: many })]))
   const chunkNames = blockOf(chunked, MICRO_SBOM_SPEC.chunks).map(record => named(MICRO_SBOM_SPEC.chunks, record)['name'])
   if (!chunkNames.includes('example.advisory/aliases/value/chunk')) {
     throw new Error('The chunk cases need aliases the reference writes in chunks')
+  }
+  if (chunkCount(sharedChunks) !== chunkCount(chunked)) {
+    throw new Error('The shared chunk case needs both advisories to read one chunk tree')
   }
   const aliasesChunk = (value: unknown) => ({ name: 'example.advisory/aliases/value/chunk', value })
   const numbers = (count: number) => Array.from({ length: count }, (_, each) => each)
@@ -855,6 +859,7 @@ function overlayCases(): ValidateCase[] {
   const cases: ValidateCase[] = [
     { name: 'O/valid', document: valid, expected: [] },
     { name: 'O/valid-chunked', document: chunked, expected: [] },
+    { name: 'O/valid-chunks-shared', document: sharedChunks, expected: [] },
     { name: 'O/valid-hashes', document: hashes, expected: [] },
     {
       name: 'O/shared-unheld',
