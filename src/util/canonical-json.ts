@@ -101,7 +101,7 @@ export function refuseNonIJsonString(text: string): void {
   }
 }
 
-export function jsonString(text: string): string {
+function jsonString(text: string): string {
   refuseNonIJsonString(text)
   return JSON.stringify(text)
 }

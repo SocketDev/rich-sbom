@@ -7,7 +7,6 @@ import {
   GraphSpecError,
   compileGraphDeclaredType,
   graphTypeJson,
-  graphValueCheck,
   isGraphUnion,
 } from '../graph/graph-spec.js'
 import { GraphOverlayError } from './overlay-forms.js'
@@ -401,11 +400,6 @@ function retyped(type: GraphValueType, keyOf: (shared: string) => string): Graph
   }
 }
 
-function checked(type: GraphValueType): (value: unknown) => value is unknown {
-  const check = graphValueCheck(type)
-  return (value: unknown): value is unknown => check(value)
-}
-
 /**
  * The overlays and shared types a reader or writer holds: its registry's, by
  * their names, and every other a document gives it, declared or built in, by
@@ -519,11 +513,10 @@ export class GraphOverlayOwners {
       return found
     }
     const type = this.typeOf(declaration)
-    const isValue = checked(type)
     const spec: GraphOverlayDeclaration<unknown> =
       declaration.subject === undefined
-        ? { shared: true, value: type, isValue }
-        : { subject: declaration.subject, repeatable: declaration.repeatable, value: type, isValue }
+        ? { shared: true, value: type }
+        : { subject: declaration.subject, repeatable: declaration.repeatable, value: type }
     const owner = this.add({
       key: this.otherKey(declaration.name),
       name: declaration.name,

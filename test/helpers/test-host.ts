@@ -1,4 +1,3 @@
-import { isObject } from '../../src/format/document.js'
 import {
   MICRO_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
@@ -16,25 +15,21 @@ export type HostValues = MicroSBOMOverlayValues & {
   'example.note': string
 }
 
-function isString(value: unknown): value is string {
-  return typeof value === 'string'
-}
+const ADVISORY = { type: 'json' } as const
 
-export const HOST: GraphOverlayRegistry<HostValues> = defineGraphOverlayRegistry({
+export const HOST: GraphOverlayRegistry<HostValues> = defineGraphOverlayRegistry<HostValues>({
   ...MICRO_SBOM_OVERLAYS,
-  'example.advisory': { shared: true, value: { type: 'json' }, isValue: isObject },
+  'example.advisory': { shared: true, value: ADVISORY },
   'example.affects': {
     subject: 'producerPackage',
     repeatable: true,
-    value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
-    isValue: isObject,
+    value: { type: 'shared', name: 'example.advisory', value: ADVISORY },
   },
   'example.label': {
     subject: 'member',
     repeatable: false,
-    value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
-    isValue: isObject,
+    value: { type: 'shared', name: 'example.advisory', value: ADVISORY },
   },
-  'example.note': { subject: 'use', repeatable: false, value: { type: 'json' }, isValue: isString },
+  'example.note': { subject: 'use', repeatable: false, value: { type: 'string' } },
 })
 

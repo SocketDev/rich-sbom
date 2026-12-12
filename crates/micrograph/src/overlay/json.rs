@@ -52,6 +52,15 @@ pub enum View<'a> {
     Absent,
 }
 
+/// How much of a pool `Pool::truncate` keeps.
+#[derive(Clone, Copy)]
+pub struct PoolMark {
+    nodes: usize,
+    elements: usize,
+    members: usize,
+    strings: usize,
+}
+
 /// Each distinct JSON value once, its lists and objects as ids of their
 /// members, so a value many subjects hold is held once.
 #[derive(Default)]
@@ -123,6 +132,12 @@ impl Pool {
 
     pub fn len(&self) -> usize {
         self.nodes.len()
+    }
+
+    /// The value numbered `index`, if the pool holds one.
+    pub fn id(&self, index: u32) -> Option<Id> {
+        let id = Id(index);
+        (id.index() < self.nodes.len() && !self.is_absent(id)).then_some(id)
     }
 
     pub fn name(&self, symbol: Symbol) -> &str {
@@ -498,6 +513,43 @@ impl Pool {
         self.as_number(id).and_then(position)
     }
 
+    pub fn mark(&self) -> PoolMark {
+        PoolMark {
+            nodes: self.nodes.len(),
+            elements: self.elements.len(),
+            members: self.members.len(),
+            strings: self.strings.count(),
+        }
+    }
+
+    /// Drops every value interned since `mark`; their ids are free again.
+    pub fn truncate(&mut self, mark: PoolMark) {
+        let Pool {
+            table,
+            nodes,
+            elements,
+            members,
+            seed,
+            ..
+        } = self;
+        for id in (mark.nodes..nodes.len()).map(|at| Id(at as u32)) {
+            let hash = Pool::hash_with(seed, &Pool::shape(nodes, elements, members, id));
+            if let Ok(entry) = table.find_entry(hash, |&known| known == id) {
+                entry.remove();
+            }
+        }
+        nodes.truncate(mark.nodes);
+        elements.truncate(mark.elements);
+        members.truncate(mark.members);
+        self.strings.truncate(mark.strings);
+        if self
+            .absent
+            .is_some_and(|absent| absent.index() >= mark.nodes)
+        {
+            self.absent = None;
+        }
+    }
+
     pub fn shrink_to_fit(&mut self) {
         exact(&mut self.nodes);
         exact(&mut self.elements);
@@ -709,6 +761,24 @@ impl<'de> Visitor<'de> for ValueSeed<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drops_what_it_interned_since_a_mark() {
+        let mut pool = Pool::default();
+        let parse = |pool: &mut Pool, text: &str| pool.parse(text).expect("held").expect("JSON");
+        let kept = parse(&mut pool, r#"{"a":[1,"x"]}"#);
+        let mark = pool.mark();
+        let dropped = parse(&mut pool, r#"{"b":["y",[2]]}"#);
+        pool.absent().expect("an absent value");
+        pool.truncate(mark);
+        let value = |text: &str| serde_json::from_str(text).expect("JSON");
+        assert_eq!(pool.find(&value(r#"{"a":[1,"x"]}"#)), Some(kept));
+        assert_eq!(pool.find(&value(r#"{"b":["y",[2]]}"#)), None);
+        assert_eq!(pool.find(&value(r#""y""#)), None);
+        assert!(!pool.is_absent(dropped));
+        assert_eq!(parse(&mut pool, r#"{"b":["y",[2]]}"#), dropped);
+        assert_eq!(parse(&mut pool, r#"{"a":[1,"x"]}"#), kept);
+    }
 
     #[test]
     fn holds_equal_values_once_whatever_their_member_order() {

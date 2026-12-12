@@ -130,7 +130,7 @@ pub fn lay_out<V: Copy + Eq + std::hash::Hash>(
 mod tests {
     use super::*;
 
-    fn laid_out(subjects: &[Option<&'static str>]) -> Option<Form<&'static str>> {
+    fn laid_out<'a>(subjects: &[Option<&'a str>]) -> Option<Form<&'a str>> {
         lay_out(subjects, |x, y| x.cmp(y))
     }
 
@@ -144,6 +144,58 @@ mod tests {
             })
         );
         assert_eq!(laid_out(&[None, None]), None);
+    }
+
+    #[test]
+    fn writes_entries_without_positions_where_every_subject_has_one() {
+        assert_eq!(
+            laid_out(&[Some("a"), Some("b"), Some("c")]),
+            Some(Form::Entries {
+                at: None,
+                entries: vec!["a", "b", "c"],
+            })
+        );
+    }
+
+    #[test]
+    fn writes_a_symbol_per_subject_where_values_change_often() {
+        let subjects: Vec<_> = (0..12)
+            .map(|at| (at % 3 != 2).then_some(if at % 2 == 0 { "t" } else { "f" }))
+            .collect();
+        assert_eq!(
+            laid_out(&subjects),
+            Some(Form::Column {
+                values: vec!["f", "t"],
+                column: "102012102012".into(),
+                lengths: None,
+            })
+        );
+    }
+
+    #[test]
+    fn writes_positions_and_a_symbol_per_stated_subject_where_few_have_one() {
+        let subjects: Vec<_> = (0..100)
+            .map(|at| (at % 10 == 0).then_some(if at % 20 == 0 { "t" } else { "f" }))
+            .collect();
+        assert_eq!(
+            laid_out(&subjects),
+            Some(Form::Sparse {
+                values: vec!["f", "t"],
+                at: vec![0, 10, 10, 10, 10, 10, 10, 10, 10, 10],
+                column: "1010101010".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn writes_symbols_two_wide_from_62_values() {
+        let names: Vec<String> = (0..100).map(|at| format!("{at:03}")).collect();
+        let subjects: Vec<_> = (0..400).map(|at| Some(names[at % 100].as_str())).collect();
+        let Some(Form::Column { values, column, .. }) = laid_out(&subjects) else {
+            panic!("a column");
+        };
+        assert_eq!(values, names);
+        assert_eq!(column.len(), 800);
     }
 
     #[test]

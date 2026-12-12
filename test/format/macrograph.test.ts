@@ -41,36 +41,25 @@ type HostValues = MicroSBOMOverlayValues & {
   'example.paths': string
 }
 
-function isAdvisory(value: unknown): value is Advisory {
-  return isObject(value) && typeof value['id'] === 'string'
-}
-
-function isString(value: unknown): value is string {
-  return typeof value === 'string'
-}
-
 const HOST: GraphOverlayRegistry<HostValues> = {
   ...MICRO_SBOM_OVERLAYS,
-  'example.advisory': { shared: true, value: { type: 'json' }, isValue: isAdvisory },
+  'example.advisory': { shared: true, value: { type: 'json' } },
   'example.affects': {
     subject: 'package',
     repeatable: true,
     value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
-    isValue: isAdvisory,
   },
   'example.dev': {
     subject: 'group',
     repeatable: false,
     value: { type: 'json' },
-    isValue: (value: unknown): value is true => value === true,
   },
   'example.notes': {
     subject: 'producerPackage',
     repeatable: false,
     value: { type: 'json' },
-    isValue: isString,
   },
-  'example.paths': { subject: 'use', repeatable: true, value: { type: 'json' }, isValue: isString },
+  'example.paths': { subject: 'use', repeatable: true, value: { type: 'string' } },
 }
 
 type AnyValues = MicroSBOMOverlayValues & { 'example.any': unknown }
@@ -81,7 +70,6 @@ const ANY: GraphOverlayRegistry<AnyValues> = {
     subject: 'producer',
     repeatable: false,
     value: { type: 'json' },
-    isValue: (value: unknown): value is unknown => value !== undefined,
   },
 }
 
@@ -310,7 +298,6 @@ describe('microSBOMMacrograph', () => {
         repeatable: false,
         value: { type: 'json' },
         written: false,
-        isValue: isString,
       },
     }
     const { store } = reactor(newStore())
@@ -402,8 +389,8 @@ describe('macrographText', () => {
     const { store, producer, workspace, app } = replaced(newStore())
     const overlays = new MicroSBOMOverlays(store, {
       ...MICRO_SBOM_OVERLAYS,
-      '9': { subject: 'producer', repeatable: false, value: { type: 'json' }, isValue: isString },
-      '10': { subject: 'producer', repeatable: false, value: { type: 'json' }, isValue: isString },
+      '9': { subject: 'producer', repeatable: false, value: { type: 'json' } },
+      '10': { subject: 'producer', repeatable: false, value: { type: 'json' } },
     })
     overlays.set('9', [producer], 'nine')
     overlays.set('10', [producer], 'ten')
@@ -432,9 +419,8 @@ describe('macrographText', () => {
         subject: 'producer',
         repeatable: false,
         value: { type: 'json' },
-        isValue: isString,
       },
-      constructor: { subject: 'producer', repeatable: false, value: { type: 'json' }, isValue: isString },
+      constructor: { subject: 'producer', repeatable: false, value: { type: 'json' } },
     })
     overlays.set('__proto__', [producer], 'prototype')
     overlays.set('constructor', [producer], 'made')
@@ -453,8 +439,8 @@ describe('macrographText', () => {
     const { store, producer } = replaced(newStore())
     const overlays = new MicroSBOMOverlays(store, {
       ...MICRO_SBOM_OVERLAYS,
-      '__proto__.a': { subject: 'producer', repeatable: false, value: { type: 'json' }, isValue: isString },
-      'toString.b': { subject: 'producer', repeatable: false, value: { type: 'json' }, isValue: isString },
+      '__proto__.a': { subject: 'producer', repeatable: false, value: { type: 'json' } },
+      'toString.b': { subject: 'producer', repeatable: false, value: { type: 'json' } },
     })
     overlays.set('__proto__.a', [producer], 'x')
     overlays.set('toString.b', [producer], 'y')
@@ -470,7 +456,7 @@ describe('macrographText', () => {
     const { store, producer, workspace } = replaced(newStore())
     const overlays = new MicroSBOMOverlays(store, {
       ...MICRO_SBOM_OVERLAYS,
-      'producer.notes': { subject: 'workspace', repeatable: false, value: { type: 'json' }, isValue: isString },
+      'producer.notes': { subject: 'workspace', repeatable: false, value: { type: 'json' } },
     })
     overlays.set('producer.notes', [producer, workspace], 'y')
     await expect(microSBOMMacrograph(overlays)).rejects.toThrow(

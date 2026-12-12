@@ -22,23 +22,14 @@ import { build as workspaceModules } from './workspace-modules/build.js'
 async function micrographText<P, Values>(
   overlays: MicroSBOMOverlays<P, Values>,
 ): Promise<string> {
+  const doc = await overlays.document()
   const blocks: string[] = []
-  let block = ''
-  let records: string[] = []
-  const close = (): void => {
-    if (records.length > 0) {
-      blocks.push(`  ${JSON.stringify(block)}: [\n${records.join(',\n')}\n  ]`)
+  for (const [block, records] of Object.entries(doc)) {
+    if (Array.isArray(records) && records.length > 0) {
+      const lines: unknown[] = records
+      blocks.push(`  ${JSON.stringify(block)}: [\n${lines.map(record => `    ${JSON.stringify(record)}`).join(',\n')}\n  ]`)
     }
   }
-  for await (const record of overlays.records()) {
-    if (record.block !== block) {
-      close()
-      block = record.block
-      records = []
-    }
-    records.push(`    ${record.text}`)
-  }
-  close()
   const header = [
     `  "spec": ${JSON.stringify(MICRO_SBOM_SPEC.name)}`,
     `  "version": ${MICRO_SBOM_SPEC.version}`,

@@ -15,7 +15,7 @@ import {
   readGraphDeclarations,
 } from '../overlay/overlay-declarations.js'
 import { GraphOverlayError } from '../overlay/overlay-forms.js'
-import { isGraphSharedSpec } from '../overlay/overlay-registry.js'
+import { isGraphDeclaredValue, isGraphSharedSpec } from '../overlay/overlay-registry.js'
 import { MICRO_SBOM_BUILT_INS } from './micro-sbom-built-ins.js'
 import { GraphTreeMeter } from '../overlay/subject-index.js'
 import { MicroSBOMRecordError, MicroSBOMStore } from '../store/store.js'
@@ -883,7 +883,7 @@ function set<P, Values>(
     throw new GraphOverlayError('O3', owner.name, 'is repeatable, but a value is no list of values')
   }
   for (const one of each) {
-    if (!spec.isValue(one)) {
+    if (!isGraphDeclaredValue(spec, one)) {
       throw new GraphOverlayError('O3', owner.name, 'has a value its spec refuses')
     }
     overlays.stateOf(key, path, one)

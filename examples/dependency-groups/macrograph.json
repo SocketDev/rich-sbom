@@ -6,7 +6,7 @@
     {
       "name": "example.optional",
       "subject": "use",
-      "value": { "type": "json" }
+      "value": { "type": "true" }
     }
   ],
   "producers": [

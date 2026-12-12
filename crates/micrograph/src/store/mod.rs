@@ -15,7 +15,7 @@ mod write;
 pub use compose::Reached;
 pub use prefix::Prefix;
 pub use read::ReadDocument;
-pub use write::RecordWriter;
+pub use write::{Pieces, RecordWriter};
 
 /// Where each node falls in the document a store writes: its block's kind's
 /// table, in order, and its position across the node blocks.

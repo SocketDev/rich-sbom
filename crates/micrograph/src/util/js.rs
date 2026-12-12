@@ -14,6 +14,9 @@ pub fn number(value: f64) -> String {
         return "0".to_string();
     }
     let magnitude = value.abs();
+    if value.fract() == 0.0 && magnitude < 9_007_199_254_740_992.0 {
+        return (value as i64).to_string();
+    }
     if (1e-6..1e21).contains(&magnitude) {
         return format!("{value}");
     }
@@ -28,7 +31,20 @@ pub fn number(value: f64) -> String {
 
 /// Orders strings by UTF-16 code units, as JavaScript compares them.
 pub fn compare_code_units(a: &str, b: &str) -> std::cmp::Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    let Some(common) = x.iter().zip(y).position(|(x, y)| x != y) else {
+        return x.len().cmp(&y.len());
+    };
+    if x[common] < 0x80 && y[common] < 0x80 {
+        return x[common].cmp(&y[common]);
+    }
+    // UTF-8 orders by code point, which UTF-16 code units order otherwise
+    // only past U+FFFF; equal bytes before `common` share char boundaries.
+    let mut at = common;
+    while !a.is_char_boundary(at) {
+        at -= 1;
+    }
+    a[at..].encode_utf16().cmp(b[at..].encode_utf16())
 }
 
 /// A JSON value as `canonicalJson` writes it: members sorted by code units.
@@ -103,7 +119,9 @@ pub fn read_optional_number<'de, D: serde::Deserializer<'de>>(
 
 #[cfg(test)]
 mod tests {
-    use super::number;
+    use std::cmp::Ordering;
+
+    use super::{compare_code_units, number};
 
     #[test]
     fn writes_numbers_as_javascript_does() {
@@ -113,5 +131,25 @@ mod tests {
         assert_eq!(number(1.5e21), "1.5e+21");
         assert_eq!(number(-3.0), "-3");
         assert_eq!(number(f64::INFINITY), "Infinity");
+        assert_eq!(number(9_007_199_254_740_991.0), "9007199254740991");
+        assert_eq!(number(1e20), "100000000000000000000");
+        assert_eq!(number(-0.0), "0");
+    }
+
+    #[test]
+    fn compares_strings_by_utf16_code_units() {
+        let cases = [
+            ("a", "b", Ordering::Less),
+            ("ab", "a", Ordering::Greater),
+            ("ab", "ab", Ordering::Equal),
+            ("ab", "a\u{e9}", Ordering::Less),
+            ("\u{ffff}", "\u{10000}", Ordering::Greater),
+            ("x\u{e000}", "x\u{1f600}", Ordering::Greater),
+            ("\u{e9}a", "\u{e9}b", Ordering::Less),
+        ];
+        for (x, y, order) in cases {
+            assert_eq!(compare_code_units(x, y), order, "{x:?} {y:?}");
+            assert_eq!(x.encode_utf16().cmp(y.encode_utf16()), order, "{x:?} {y:?}");
+        }
     }
 }

@@ -14,8 +14,7 @@ const REGISTRY: GraphOverlayRegistry<Values> = {
   'example.optional': {
     subject: 'use',
     repeatable: false,
-    value: { type: 'json' },
-    isValue: (value: unknown): value is true => value === true,
+    value: { type: 'true' },
   },
 }
 

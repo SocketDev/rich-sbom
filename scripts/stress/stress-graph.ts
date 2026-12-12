@@ -22,7 +22,6 @@ export const STRESS_REGISTRY: GraphOverlayRegistry<StressValues> = defineGraphOv
     subject: 'producerPackage',
     repeatable: false,
     value: { type: 'string' },
-    isValue: (value: unknown): value is string => typeof value === 'string',
   },
 })
 

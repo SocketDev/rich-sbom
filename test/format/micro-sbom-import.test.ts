@@ -353,7 +353,7 @@ describe('importMicroSBOM', () => {
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
-          overlays: { test: { workspace: 'text' } },
+          overlays: { environment: 'text' },
         })),
         GraphOverlayError, 'O3',
       ],

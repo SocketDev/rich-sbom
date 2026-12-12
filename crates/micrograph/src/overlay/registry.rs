@@ -85,36 +85,7 @@ impl Registry {
         subjects: &[String],
         unwritten: &[String],
     ) -> Result<Registry, TypeError> {
-        let json: Json = serde_json::from_str(records)
-            .or_else(|problem| fail("registry", &format!("is no JSON: {problem}")))?;
-        let Json::Array(records) = json else {
-            return fail("registry", "is no list of declarations");
-        };
-        let mut members = Vec::with_capacity(records.len());
-        for (at, record) in records.into_iter().enumerate() {
-            let Json::Object(known) = record else {
-                return fail(
-                    "registry",
-                    &format!("has a declaration, {at}, that is no object"),
-                );
-            };
-            if let Some((name, _)) = known
-                .iter()
-                .find(|(name, _)| !DECLARATION_MEMBERS.contains(&name.as_str()))
-            {
-                return fail(
-                    "registry",
-                    &format!("has a declaration, {at}, with a member {name}"),
-                );
-            }
-            members.push((
-                at,
-                DeclarationMembers {
-                    known,
-                    unknown: Vec::new(),
-                },
-            ));
-        }
+        let members = declaration_block(records, "registry")?;
         let ReadDeclarations { read, skipped } =
             read_declarations(&members, subjects, &Registry::default())
                 .map_err(|error| TypeError(error.message()))?;
@@ -363,6 +334,42 @@ impl SetResolver<'_> {
             value,
         }))
     }
+}
+
+/// A declaration block's JSON text (§8 Records), its records by their
+/// members' names, as `what` in a refusal.
+pub fn declaration_block(
+    records: &str,
+    what: &str,
+) -> Result<Vec<(usize, DeclarationMembers)>, TypeError> {
+    let json: Json = serde_json::from_str(records)
+        .or_else(|problem| fail(what, &format!("is no JSON: {problem}")))?;
+    let Json::Array(records) = json else {
+        return fail(what, "is no list of declarations");
+    };
+    let mut members = Vec::with_capacity(records.len());
+    for (at, record) in records.into_iter().enumerate() {
+        let Json::Object(known) = record else {
+            return fail(what, &format!("has a declaration, {at}, that is no object"));
+        };
+        if let Some((name, _)) = known
+            .iter()
+            .find(|(name, _)| !DECLARATION_MEMBERS.contains(&name.as_str()))
+        {
+            return fail(
+                what,
+                &format!("has a declaration, {at}, with a member {name}"),
+            );
+        }
+        members.push((
+            at,
+            DeclarationMembers {
+                known,
+                unknown: Vec::new(),
+            },
+        ));
+    }
+    Ok(members)
 }
 
 #[cfg(test)]

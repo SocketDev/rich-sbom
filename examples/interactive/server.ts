@@ -40,7 +40,6 @@ export const REGISTRY: GraphOverlayRegistry<Values> = {
     subject: 'group',
     repeatable: false,
     value: { type: 'true' },
-    isValue: (value: unknown): value is true => value === true,
   },
 }
 

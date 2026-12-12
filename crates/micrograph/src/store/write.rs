@@ -1,4 +1,5 @@
 use std::fmt::Write;
+use std::sync::Arc;
 
 use super::Numbering;
 use super::Store;
@@ -144,29 +145,187 @@ impl Store {
     pub fn document(&mut self) -> Done<String> {
         self.refuse_unknown()?;
         let numbering = self.numbering(self.size())?;
-        let writer = RecordWriter::new(self.spec());
-        let spec = self.spec();
-        let mut out = format!(
-            "{{\"spec\":{},\"version\":{}",
-            quoted(&spec.name),
-            number(spec.version)
-        );
-        for &kind in &spec.blocks {
-            let table = &numbering.tables[kind as usize];
-            if table.is_empty() {
-                continue;
-            }
-            write!(out, ",{}:[", quoted(&spec.kinds[kind as usize].block_key))
-                .expect("a String takes any text");
-            for (at, &node) in table.iter().enumerate() {
-                if at > 0 {
-                    out.push(',');
-                }
-                writer.write(self.records(), &numbering, node, &mut out);
-            }
-            out.push(']');
+        Ok(Pieces::new(self.shared_spec().clone(), numbering, Vec::new()).text(self.records()))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Place {
+    Header,
+    Nodes { block: usize, at: usize },
+    After { block: usize, at: usize },
+    Closed,
+}
+
+/// A micrograph's text (§3) handed out in pieces: its header, each node
+/// block a numbering gives, then each of `after`'s blocks, a block key and
+/// its records' text, the empty ones left out.
+pub struct Pieces {
+    spec: Arc<Spec>,
+    numbering: Arc<Numbering>,
+    writer: RecordWriter,
+    after: Vec<(String, Vec<String>)>,
+    place: Place,
+    pending: String,
+    // Byte offset of what `pending` has not yet handed out.
+    start: usize,
+    // `pending[start..]`'s length in UTF-16 code units.
+    units: usize,
+}
+
+fn units(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.encode_utf16().count()
+    }
+}
+
+impl Pieces {
+    pub fn new(
+        spec: Arc<Spec>,
+        numbering: Arc<Numbering>,
+        after: Vec<(String, Vec<String>)>,
+    ) -> Pieces {
+        Pieces {
+            writer: RecordWriter::new(&spec),
+            spec,
+            numbering,
+            after: after
+                .into_iter()
+                .filter(|(_, records)| !records.is_empty())
+                .collect(),
+            place: Place::Header,
+            pending: String::new(),
+            start: 0,
+            units: 0,
         }
-        out.push('}');
-        Ok(out)
+    }
+
+    /// The next piece: `size` UTF-16 code units, one fewer where a surrogate
+    /// pair would straddle its end, or what is left at the end; none past it.
+    pub fn next(&mut self, rows: &Records, size: usize) -> Option<String> {
+        let size = size.max(2);
+        while self.units <= size {
+            self.pending.drain(..self.start);
+            self.start = 0;
+            let before = self.pending.len();
+            if !self.advance(rows) {
+                if self.pending.is_empty() {
+                    return None;
+                }
+                self.units = 0;
+                return Some(std::mem::take(&mut self.pending));
+            }
+            self.units += units(&self.pending[before..]);
+        }
+        let left = &self.pending[self.start..];
+        let (cut, taken) = if left.len() == self.units {
+            (size, size)
+        } else {
+            let mut taken = 0;
+            let cut = left
+                .char_indices()
+                .find(|&(_, c)| {
+                    if taken + c.len_utf16() > size {
+                        return true;
+                    }
+                    taken += c.len_utf16();
+                    false
+                })
+                .map_or(left.len(), |(at, _)| at);
+            (cut, taken)
+        };
+        let piece = left[..cut].to_owned();
+        self.start += cut;
+        self.units -= taken;
+        Some(piece)
+    }
+
+    /// The whole text left.
+    pub fn text(&mut self, rows: &Records) -> String {
+        while self.advance(rows) {}
+        self.units = 0;
+        self.pending.drain(..std::mem::take(&mut self.start));
+        std::mem::take(&mut self.pending)
+    }
+
+    // Writes the next record, or the header or end, into `pending`; false once closed.
+    fn advance(&mut self, rows: &Records) -> bool {
+        let Pieces {
+            spec,
+            numbering,
+            writer,
+            after,
+            place,
+            pending: out,
+            ..
+        } = self;
+        match *place {
+            Place::Header => {
+                write!(
+                    out,
+                    "{{\"spec\":{},\"version\":{}",
+                    quoted(&spec.name),
+                    number(spec.version)
+                )
+                .expect("a String takes any text");
+                *place = Place::Nodes { block: 0, at: 0 };
+            }
+            Place::Nodes { block, at } => match spec
+                .blocks
+                .get(block)
+                .map(|&kind| &numbering.tables[kind as usize])
+            {
+                None => *place = Place::After { block: 0, at: 0 },
+                Some(table) if at >= table.len() => {
+                    if at > 0 {
+                        out.push(']');
+                    }
+                    *place = Place::Nodes {
+                        block: block + 1,
+                        at: 0,
+                    };
+                }
+                Some(table) => {
+                    let node = table[at];
+                    let kind = spec.blocks[block] as usize;
+                    if at == 0 {
+                        write!(out, ",{}:[", quoted(&spec.kinds[kind].block_key))
+                            .expect("a String takes any text");
+                    } else {
+                        out.push(',');
+                    }
+                    writer.write(rows, numbering, node, out);
+                    *place = Place::Nodes { block, at: at + 1 };
+                }
+            },
+            Place::After { block, at } => match after.get(block) {
+                None => {
+                    out.push('}');
+                    *place = Place::Closed;
+                }
+                Some((key, records)) => match records.get(at) {
+                    None => {
+                        out.push(']');
+                        *place = Place::After {
+                            block: block + 1,
+                            at: 0,
+                        };
+                    }
+                    Some(record) => {
+                        if at == 0 {
+                            write!(out, ",{}:[", quoted(key)).expect("a String takes any text");
+                        } else {
+                            out.push(',');
+                        }
+                        out.push_str(record);
+                        *place = Place::After { block, at: at + 1 };
+                    }
+                },
+            },
+            Place::Closed => return false,
+        }
+        true
     }
 }

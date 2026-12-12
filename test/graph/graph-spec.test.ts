@@ -10,8 +10,12 @@ import {
   GraphSpecError,
   compileGraphSpec,
   compileOverlaySet,
-  graphOverlayCheck,
+  graphOverlayType,
+  graphValueCheck,
 } from '../../src/graph/graph-spec.js'
+import type { GraphOverlaySet } from '../../src/graph/graph-spec.js'
+
+const overlayCheck = (set: GraphOverlaySet, name: string) => graphValueCheck(graphOverlayType(set, name))
 
 type Lift = { readonly from: string; readonly to: string; readonly form: string; readonly slot?: number }
 
@@ -600,15 +604,15 @@ describe('an overlay set', () => {
   )
 
   it('checks booleans, lists of a type, and any JSON value', () => {
-    const flag = graphOverlayCheck(set, 'flag')
+    const flag = overlayCheck(set, 'flag')
     expect([true, false].map(flag)).toEqual([true, true])
     expect([0, 'true', null].map(flag)).toEqual([false, false, false])
-    const names = graphOverlayCheck(set, 'names')
+    const names = overlayCheck(set, 'names')
     expect([[], ['a', 'b']].map(names)).toEqual([true, true])
     const holed: string[] = []
     holed[1] = 'a'
     expect([['a', 1], 'a', { 0: 'a' }, holed].map(names)).toEqual([false, false, false, false])
-    const raw = graphOverlayCheck(set, 'raw')
+    const raw = overlayCheck(set, 'raw')
     expect([null, 1, 'a', [{ b: [false] }]].map(raw)).toEqual([true, true, true, true])
     expect([undefined, Number.NaN, new Map()].map(raw)).toEqual([false, false, false])
   })
@@ -633,7 +637,7 @@ describe('an overlay set', () => {
       },
       ['package'],
     )
-    const x = graphOverlayCheck(typed, 'x')
+    const x = overlayCheck(typed, 'x')
     expect([{ constructor: 'c' }, { constructor: 'c', kind: 'b' }].map(x)).toEqual([
       true,
       true,
@@ -657,7 +661,7 @@ describe('an overlay set', () => {
       },
       ['package'],
     )
-    expect(graphOverlayCheck(optional, 'y')({})).toBe(true)
+    expect(overlayCheck(optional, 'y')({})).toBe(true)
   })
 
   it('refuses a required member it has no property for', () => {

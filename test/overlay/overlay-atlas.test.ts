@@ -5,6 +5,7 @@ import { GraphRecordError } from '../../src/graph/graph-errors.js'
 import { GraphOverlayError, GraphOverlays } from '../../src/overlay/overlay.js'
 import { ATLAS, ATLAS_BUILT_INS, ATLAS_OVERLAYS, loadedAtlas } from '../helpers/test-atlas-docs.js'
 import { laidOut } from '../helpers/test-record-list.js'
+import { encodedOverlays } from '../helpers/test-encoded.js'
 
 // One route from A to B, listed by regions north and south.
 function atlas(): { [member: string]: unknown } {
@@ -59,7 +60,7 @@ describe('overlays on a document of another format', () => {
     expect(read.get('atlas.toll', [7, 6, 4, 2])).toBe(2)
     expect(read.all('atlas.open', [7, 5])).toEqual(['summer', 'winter'])
     expect(read.get('atlas.closed', [1])).toBe(true)
-    expect(await read.encode()).toEqual(await overlays.encode())
+    expect(await encodedOverlays(read)).toEqual(await encodedOverlays(overlays))
   })
 
   it('holds what it reads, by position', async () => {

@@ -1,4 +1,3 @@
-import { isObject } from '@socketsecurity/micrograph/document'
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import {
   MICRO_SBOM_OVERLAYS,
@@ -19,14 +18,6 @@ type Values = MicroSBOMOverlayValues & {
   'example.affects': Advisory
 }
 
-function isAdvisory(value: unknown): value is Advisory {
-  return (
-    isObject(value) &&
-    typeof value['id'] === 'string' &&
-    typeof value['summary'] === 'string'
-  )
-}
-
 const ADVISORY: GraphValueType = {
   type: 'object',
   properties: new Map<string, GraphValueType>([
@@ -36,14 +27,13 @@ const ADVISORY: GraphValueType = {
   required: ['id', 'summary'],
 }
 
-const REGISTRY: GraphOverlayRegistry<Values> = defineGraphOverlayRegistry({
+const REGISTRY: GraphOverlayRegistry<Values> = defineGraphOverlayRegistry<Values>({
   ...MICRO_SBOM_OVERLAYS,
-  'example.advisory': { shared: true, value: ADVISORY, isValue: isAdvisory },
+  'example.advisory': { shared: true, value: ADVISORY },
   'example.affects': {
     subject: 'package',
     repeatable: true,
     value: { type: 'shared', name: 'example.advisory', value: ADVISORY },
-    isValue: isAdvisory,
   },
 })
 
