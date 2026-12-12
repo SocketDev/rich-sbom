@@ -184,7 +184,8 @@ pub fn value_type(
         "enum" | "map" => &["type", "values"],
         "list" => &["type", "items"],
         "object" => &["type", "properties", "required"],
-        _ => &["type"],
+        _ if VALUE_TYPES.contains(&kind) => &["type"],
+        _ => return fail(place, "has no value type"),
     };
     refuse_members(members, known, place)?;
     Ok(Arc::new(match kind {

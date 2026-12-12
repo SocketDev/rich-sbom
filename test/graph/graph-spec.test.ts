@@ -745,6 +745,11 @@ describe('an overlay set', () => {
       { overlays: [{ name: 'x', subject: 'package', value: { ref: 'T', description: 'a' } }] },
       'Spec overlay x.value: has a member description it does not know',
     ],
+    [
+      'an unknown kind',
+      { overlays: [{ name: 'x', subject: 'package', value: { type: 'later', items: { type: 'string' } } }] },
+      'Spec overlay x.value: has no value type',
+    ],
   ])('refuses a member %s does not have', (_, set, message) => {
     expect(() => compileOverlaySet(set, ['package'])).toThrow(new GraphSpecError(message))
   })

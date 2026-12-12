@@ -468,6 +468,10 @@ mod tests {
                 r#"{"overlays":[{"name":"x","subject":"package","value":{"ref":"T","description":"a"}}]}"#.to_string(),
                 "overlay x.value: has a member description",
             ),
+            (
+                r#"{"overlays":[{"name":"x","subject":"package","value":{"type":"later","items":{"type":"string"}}}]}"#.to_string(),
+                "overlay x.value: has no value type",
+            ),
         ] {
             let found = compiled(set).expect_err("refused");
             assert!(found.contains(refusal), "{found}");
