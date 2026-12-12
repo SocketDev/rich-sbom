@@ -31,6 +31,8 @@ export type NativeEngine = {
   compile(node: string, limits: string | null): { readonly sort: GraphQuerySort; readonly params: string[] }
   start(node: string, params: string[], options: string): Promise<NativeCursor>
   defaultMemoryLimit(): number
+  defaultCacheLimit(): number
+  setCacheLimit(bytes: number): void
 }
 
 export type NativeSpec = { compiled(): string }

@@ -108,10 +108,13 @@ describe('query budgets on a generated graph', () => {
   const warm = new Map<string, StressRun>()
   const tight = new Map<string, { query: StressQuery; budget: StressBudgetCase; run: StressRun }>()
   const swept = new Map<string, string[]>()
+  const cold = new Map<string, StressRun>()
 
   beforeAll(async () => {
     const overlays = await MicroSBOMOverlays.load(doc, (id: string) => id, STRESS_REGISTRY)
-    const engine = microSBOMQueryEngine(new TextEncoder().encode(text), overlays, { unresolvedOverlays: SOCKET_UNRESOLVED_OVERLAYS })
+    const bytes = new TextEncoder().encode(text)
+    const fresh = () => microSBOMQueryEngine(bytes, overlays, { unresolvedOverlays: SOCKET_UNRESOLVED_OVERLAYS })
+    const engine = fresh()
     const params = stressTargets(SHAPE)
     const base: StressLimits = { budget: GRAPH_QUERY_BUDGET, memoryLimit: engine.defaultMemoryLimit, timeLimitMs: 120_000 }
     for (const query of stressQueries(STRESS_EXPLAINED).filter(({ name }) => SMOKE_QUERIES.includes(name))) {
@@ -119,8 +122,11 @@ describe('query budgets on a generated graph', () => {
       await runStressQuery(engine, query, params, base)
       const run = await runStressQuery(engine, query, params, base)
       warm.set(query.name, run)
+      cold.set(query.name, await runStressQuery(fresh(), query, params, base))
       for (const budget of stressBudgetCases(stressStats(run), base)) {
-        tight.set(`${query.name} ${budget.limit}`, { query, budget, run: await runStressQuery(engine, query, params, budget.options) })
+        const name = `${query.name} ${budget.limit}`
+        tight.set(name, { query, budget, run: await runStressQuery(engine, query, params, budget.options) })
+        cold.set(name, await runStressQuery(fresh(), query, params, budget.options))
       }
     }
     for (const query of stressQueries(STRESS_EXPLAINED).filter(({ name }) => SWEPT_QUERIES.includes(name))) {
@@ -154,6 +160,13 @@ describe('query budgets on a generated graph', () => {
   it.each(cases)('%s: refused within the step and memory limits, past the time limit (B2, B4, B5)', name => {
     const found = tight.get(name)
     expect(found && stressLimitBreaks(found.budget.options, found.run)).toEqual([])
+  })
+
+  it.each([...SMOKE_QUERIES, ...cases])('%s: ends, steps and holds the same on a fresh engine as on a warm one (B6)', name => {
+    const run = warm.get(name) ?? tight.get(name)?.run
+    const fresh = cold.get(name)
+    const seen = (found: StressRun | undefined) => found && { outcome: stressEnded(found).outcome, steps: stressStats(found).steps, held: stressStats(found).held }
+    expect(seen(fresh)).toEqual(seen(run))
   })
 
   it.each(SWEPT_QUERIES)('%s: no run passes a step budget or memory limit it is given (B2, B5)', name => {

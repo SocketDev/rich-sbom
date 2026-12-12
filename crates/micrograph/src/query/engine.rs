@@ -1,9 +1,9 @@
 use rustc_hash::FxHashMap as HashMap;
-use std::cell::Cell;
 use std::sync::Arc;
 
 use serde::Serialize;
 
+use crate::cache::{Cache, Ledger, Lookup};
 use crate::graph::records::Records;
 use crate::overlay::subject_graph::Graph;
 use crate::query::counts::Count;
@@ -25,8 +25,8 @@ use crate::util::bytes::{HeapBytes, arc_bytes, shared_bytes, table_bytes, table_
 use crate::util::interner::Symbol;
 use crate::util::order::NodeSet;
 use crate::work::{
-    Cache, Counted, Done, Fail, Held, Meter, Rule, Stats, Ticket, Work, default_memory_limit,
-    error, query_error,
+    Counted, Done, Fail, Held, Meter, Rule, Stats, Ticket, Work, default_cache_limit,
+    default_memory_limit, error, query_error,
 };
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
@@ -317,10 +317,6 @@ impl HostMarks {
     }
 }
 
-// Few, and together within a run's default memory, since each is as large as its walk's
-// reading graph.
-const READINGS: usize = 4;
-
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ReadingKey {
     walk: usize,
@@ -334,13 +330,6 @@ impl HeapBytes for ReadingKey {
     }
 }
 
-struct KeptReading {
-    reading: Arc<Reading>,
-    used: Cell<u64>,
-    run: u64,
-    later: Cell<bool>,
-}
-
 /// Queries over a document of any spec: its subjects, walks and overlays.
 pub struct Engine {
     pub spec: Arc<Spec>,
@@ -352,18 +341,18 @@ pub struct Engine {
     models: Cache<String, Arc<Model>>,
     ends: Cache<String, Arc<Vec<i32>>>,
     universes: Cache<String, Arc<UniverseNodes>>,
-    // Per subject kind, how many subjects end in each end node asked about.
-    end_totals: Cache<String, Cache<i32, f64>>,
+    // Per subject kind and end nodes asked about, how many subjects end in each.
+    end_totals: Cache<(String, Vec<i32>), Arc<Vec<f64>>>,
     // Per slot name, the nodes that list each node in it; built on first use.
     listers_by_slot: Cache<String, FxMap<i32, Vec<i32>>>,
     crossings: Cache<String, Arc<Crossings>>,
-    readings: Cache<ReadingKey, KeptReading>,
-    used: u64,
+    readings: Cache<ReadingKey, Arc<Reading>>,
     unresolved: Cache<String, Arc<Unresolved>>,
     unresolved_revision: f64,
     // The (kind, form) pairs that carry some walk's `incomplete` flag.
     incomplete_forms: FxSet<(i32, usize)>,
     default_memory_limit: f64,
+    ledger: Arc<Ledger>,
 }
 
 #[derive(Serialize)]
@@ -411,7 +400,23 @@ impl Engine {
         self.default_memory_limit
     }
 
+    /// The entries the engine's caches keep, and their limit, which a host
+    /// may set while runs go on.
+    pub fn ledger(&self) -> &Arc<Ledger> {
+        &self.ledger
+    }
+
     pub fn new(spec: Arc<Spec>, records: Arc<Records>, host_marks: HostMarks) -> Done<Engine> {
+        let ledger = Ledger::new(default_cache_limit(records.heap_bytes()));
+        Engine::with_ledger(spec, records, host_marks, ledger)
+    }
+
+    fn with_ledger(
+        spec: Arc<Spec>,
+        records: Arc<Records>,
+        host_marks: HostMarks,
+        ledger: Arc<Ledger>,
+    ) -> Done<Engine> {
         let default_memory_limit = default_memory_limit(records.heap_bytes());
         let graph = Graph::new(&spec, records.clone());
         let space = Space::new(spec.clone(), graph)?;
@@ -443,28 +448,36 @@ impl Engine {
             listers_by_slot: Cache::default(),
             crossings: Cache::default(),
             readings: Cache::default(),
-            used: 0,
             unresolved: Cache::default(),
             unresolved_revision: 0.0,
             incomplete_forms,
             default_memory_limit,
+            ledger,
         })
     }
 
-    pub(crate) fn drop_run(&mut self, work: &Work) {
+    /// A run of this engine, whose cache entries it keeps.
+    pub fn work(&self, operator: &str, meter: &Meter) -> Work {
+        Work::of(operator, meter, self.ledger.clone())
+    }
+
+    /// Drops the entries no run uses that take the cache past its limit.
+    pub fn settle(&mut self) {
+        let victims = self.ledger.victims();
+        if victims.is_empty() {
+            return;
+        }
         self.models
-            .drop_run_nested(work, |model| model.drop_run(work));
-        self.space.drop_run(work);
-        self.ends.drop_run(work);
-        self.universes.drop_run(work);
-        self.end_totals.drop_run_within(work);
-        self.listers_by_slot.drop_run(work);
-        self.crossings.drop_run(work);
-        self.readings.drop_run_nested(work, |kept| {
-            kept.later.get() && Arc::strong_count(&kept.reading) > 1
-        });
-        self.unresolved.drop_run(work);
-        self.overlay_index.drop_run(work);
+            .evict_nested(&victims, |model| model.evict(&victims));
+        self.space.evict(&victims);
+        self.ends.evict(&victims);
+        self.universes.evict(&victims);
+        self.end_totals.evict(&victims);
+        self.listers_by_slot.evict(&victims);
+        self.crossings.evict(&victims);
+        self.readings.evict(&victims);
+        self.unresolved.evict(&victims);
+        self.overlay_index.evict(&victims);
     }
 
     #[cfg(feature = "measure")]
@@ -483,11 +496,11 @@ impl Engine {
             listers_by_slot,
             crossings,
             readings,
-            used: _,
             unresolved,
             unresolved_revision: _,
             incomplete_forms,
             default_memory_limit: _,
+            ledger: _,
         } = self;
         let mut parts: Vec<(&'static str, Box<dyn std::any::Any>)> = Vec::new();
         for model in models.into_values() {
@@ -515,23 +528,37 @@ impl Engine {
         parts
     }
 
+    /// An engine over the same document with nothing cached, under the same cache limit.
     pub fn fresh(&self) -> Done<Engine> {
-        Engine::new(
+        Engine::with_ledger(
             self.spec.clone(),
             self.records.clone(),
             self.host_marks.clone(),
+            Ledger::new(self.ledger.limit()),
+        )
+    }
+
+    /// An engine over the same document with nothing cached, under this one's cache limit
+    /// as the host goes on to set it.
+    pub fn renewed(&self) -> Done<Engine> {
+        Engine::with_ledger(
+            self.spec.clone(),
+            self.records.clone(),
+            self.host_marks.clone(),
+            self.ledger.clone(),
         )
     }
 
     pub fn model(&mut self, walk: &str, work: &mut Work) -> Done<Arc<Model>> {
-        if let Some(model) = self.models.entered(work, walk)? {
-            return Ok(model.clone());
-        }
+        let frame = match self.models.find(work, walk)? {
+            Lookup::Hit(model) => return Ok(model.clone()),
+            Lookup::Build(frame) => frame,
+        };
         let (model, building) = Model::load(&self.spec, walk, &self.records, work)?;
         let model = Arc::new(model);
-        self.models
-            .keep_arc(work, walk.to_string(), model.clone())?;
         drop(building);
+        self.models
+            .keep_arc(work, frame, walk.to_string(), model.clone())?;
         Ok(model)
     }
 
@@ -558,7 +585,8 @@ impl Engine {
         overlays: Overlays,
     ) -> Done<Cursor> {
         self.overlays = overlays;
-        let mut work = Work::new("query", &options.meter);
+        self.settle();
+        let mut work = self.work("query", &options.meter);
         let caveat = Caveat::new(&work);
         let values = work.ticket();
         let mut evaluation = Evaluation {
@@ -583,9 +611,6 @@ impl Engine {
             && outcome.is_ok()
         {
             outcome = Err(fail);
-        }
-        if outcome.is_err() {
-            self.drop_run(&work);
         }
         Ok(Cursor::new(
             reported(outcome)?,
@@ -633,33 +658,39 @@ impl Engine {
         largest: usize,
         list: impl FnOnce(&mut Engine, &mut Work) -> Done<Vec<u8>>,
     ) -> Done<String> {
-        let mut work = Work::new("listing", meter);
+        self.settle();
+        let mut work = self.work("listing", meter);
         let outcome = meter.checked().and_then(|()| list(self, &mut work));
-        if outcome.is_err() {
-            self.drop_run(&work);
-        }
+        work.unpin();
+        self.settle();
         encode::listing(reported(outcome)?, &work.stats(), largest)
     }
 
     fn universe_nodes(&mut self, universe: &Universe, work: &mut Work) -> Done<Arc<UniverseNodes>> {
-        if let Some(known) = self.universes.get(&universe.key) {
-            return Ok(known.clone());
-        }
+        let frame = match self.universes.find(work, &universe.key)? {
+            Lookup::Hit(known) => return Ok(known.clone()),
+            Lookup::Build(frame) => frame,
+        };
         let nodes = self.list_universe(universe, work)?;
+        let building =
+            work.take(size_of_val(nodes.as_slice()) + table_bytes_for::<i32>(nodes.len()))?;
         let has = nodes.iter().copied().collect();
         let built = Arc::new(UniverseNodes { nodes, has });
+        drop(building);
         self.universes
-            .keep_arc(work, universe.key.clone(), built.clone())?;
+            .keep_arc(work, frame, universe.key.clone(), built.clone())?;
         Ok(built)
     }
 
     /// The nodes some subject of the kind ends in; listed once.
     fn ends_of(&mut self, kind: &str, work: &mut Work) -> Done<Arc<Vec<i32>>> {
-        if let Some(known) = self.ends.get(kind) {
-            return Ok(known.clone());
-        }
+        let frame = match self.ends.find(work, kind)? {
+            Lookup::Hit(known) => return Ok(known.clone()),
+            Lookup::Build(frame) => frame,
+        };
         let ends = Arc::new(self.list_ends(kind, work)?);
-        self.ends.keep_arc(work, kind.to_string(), ends.clone())?;
+        self.ends
+            .keep_arc(work, frame, kind.to_string(), ends.clone())?;
         Ok(ends)
     }
 
@@ -706,15 +737,16 @@ impl Engine {
     }
 
     fn crossings_of(&mut self, walk: &str, work: &mut Work) -> Done<Arc<Crossings>> {
-        if let Some(known) = self.crossings.get(walk) {
-            return Ok(known.clone());
-        }
+        let frame = match self.crossings.find(work, walk)? {
+            Lookup::Hit(known) => return Ok(known.clone()),
+            Lookup::Build(frame) => frame,
+        };
         let model = self.model(walk, work)?;
         let (built, building) = Crossings::build(&model, work)?;
         let built = Arc::new(built);
-        self.crossings
-            .keep_arc(work, walk.to_string(), built.clone())?;
         drop(building);
+        self.crossings
+            .keep_arc(work, frame, walk.to_string(), built.clone())?;
         Ok(built)
     }
 
@@ -724,68 +756,25 @@ impl Engine {
         entry: Option<Entry>,
         sources: &[i32],
         work: &mut Work,
-    ) -> Done<(Arc<Reading>, Option<Ticket>)> {
+    ) -> Done<Arc<Reading>> {
         work.steps(sources.len())?;
-        self.used += 1;
-        let known = self.readings.iter().find(|(key, _)| {
-            (key.walk, key.entry) == (model.walk, entry) && key.sources == sources
-        });
-        if let Some((_, known)) = known {
-            known.used.set(self.used);
-            if known.run != work.run() {
-                known.later.set(true);
-            }
-            return Ok((known.reading.clone(), None));
-        }
-        let from = self.spec.walks[model.walk].from;
-        let (reading, mut holding) = Reading::read(model, from, sources, entry, work)?;
-        holding.add(arc_bytes::<Reading>())?;
-        let reading = Arc::new(reading);
-        let bytes = shared_bytes(&reading);
-        // A reading a relation still holds stays, or its bytes would be counted nowhere.
-        let mut free: Vec<_> = self
-            .readings
-            .iter()
-            .filter(|(_, known)| Arc::strong_count(&known.reading) == 1)
-            .map(|(key, known)| (known.used.get(), shared_bytes(&known.reading), key))
-            .collect();
-        work.steps(self.readings.len() + free.len())?;
-        free.sort_unstable_by_key(|&(used, ..)| used);
-        let mut count = self.readings.len();
-        let mut total: usize = self
-            .readings
-            .iter()
-            .map(|(_, known)| shared_bytes(&known.reading))
-            .sum();
-        let mut evicted = 0;
-        while count >= READINGS || (total + bytes) as f64 > self.default_memory_limit {
-            let Some(&(_, freed, _)) = free.get(evicted) else {
-                return Ok((reading, Some(holding)));
-            };
-            count -= 1;
-            total -= freed;
-            evicted += 1;
-        }
-        let evicted: Vec<ReadingKey> = free[..evicted]
-            .iter()
-            .map(|&(_, _, key)| key.clone())
-            .collect();
+        let keyed = work.take(size_of_val(sources))?;
         let key = ReadingKey {
             walk: model.walk,
             entry,
             sources: sources.to_vec(),
         };
-        let kept = KeptReading {
-            reading: reading.clone(),
-            used: Cell::new(self.used),
-            run: work.run(),
-            later: Cell::new(false),
+        let frame = match self.readings.find(work, &key)? {
+            Lookup::Hit(known) => return Ok(known.clone()),
+            Lookup::Build(frame) => frame,
         };
-        self.readings.keep(work, key, kept, bytes)?;
-        for evicted in &evicted {
-            self.readings.remove(evicted);
-        }
-        Ok((reading, None))
+        let from = self.spec.walks[model.walk].from;
+        let (reading, holding) = Reading::read(model, from, sources, entry, work)?;
+        let reading = Arc::new(reading);
+        drop(holding);
+        self.readings.keep_arc(work, frame, key, reading.clone())?;
+        drop(keyed);
+        Ok(reading)
     }
 
     fn unresolved_of(
@@ -803,15 +792,17 @@ impl Engine {
             self.unresolved.clear();
             self.unresolved_revision = revision;
         }
-        if let Some(known) = self.unresolved.get(walk) {
-            return Ok((model, known.clone()));
-        }
+        let frame = match self.unresolved.find(work, walk)? {
+            Lookup::Hit(known) => return Ok((model, known.clone())),
+            Lookup::Build(frame) => frame,
+        };
         let marks = self.unresolved_marks(&model, work)?;
         let (built, building) = Unresolved::load(&model, work, &marks)?;
         let built = Arc::new(built);
-        self.unresolved
-            .keep_arc(work, walk.to_string(), built.clone())?;
         drop(building);
+        drop(marks);
+        self.unresolved
+            .keep_arc(work, frame, walk.to_string(), built.clone())?;
         Ok((model, built))
     }
 
@@ -1651,8 +1642,8 @@ impl Scope<'_> {
         targets: &[i32],
     ) -> Done<Relation> {
         let (model, unresolved) = engine.unresolved_of(walk, self.work)?;
-        let (reading, holding) = engine.reading(&model, cross.map(entry_of), sources, self.work)?;
-        let relation = Relation::build(reading, holding, targets, &unresolved.nodes, self.work)?;
+        let reading = engine.reading(&model, cross.map(entry_of), sources, self.work)?;
+        let relation = Relation::build(reading, targets, &unresolved.nodes, self.work)?;
         self.caveat.extend(relation.caveat())?;
         Ok(relation)
     }
@@ -1754,7 +1745,7 @@ impl Scope<'_> {
         universe: &Universe,
         nodes: &[i32],
     ) -> Done<FxSet<i32>> {
-        if engine.universes.contains_key(&universe.key) {
+        if engine.universes.used(self.work, &universe.key) {
             return self.listed_holding(engine, universe, nodes);
         }
         let Some(kind) = universe.kind else {
@@ -1793,7 +1784,7 @@ impl Scope<'_> {
                 let totals = self.end_totals(engine, kind, nodes)?;
                 Ok(nodes
                     .iter()
-                    .zip(totals)
+                    .zip(totals.iter().copied())
                     .filter(|&(_, total)| total > 0.0)
                     .map(|(&node, _)| node)
                     .collect())
@@ -1922,7 +1913,7 @@ impl Scope<'_> {
         slot: &str,
         held: &mut Ticket,
     ) -> Done<Vec<i32>> {
-        if !engine.listers_by_slot.contains_key(slot) {
+        if let Lookup::Build(frame) = engine.listers_by_slot.find(self.work, slot)? {
             let graph = &engine.space.graph;
             self.work.steps(graph.size())?;
             let mut building = self.work.ticket();
@@ -1946,17 +1937,15 @@ impl Scope<'_> {
                 }
             }
             let bytes = index.heap_bytes();
+            drop(building);
             engine
                 .listers_by_slot
-                .keep(self.work, slot.to_string(), index, bytes)?;
-            drop(building);
+                .keep(self.work, frame, slot.to_string(), index, bytes)?;
         }
-        let listers = engine
-            .listers_by_slot
-            .get(slot)
-            .expect("listed above")
-            .get(&node)
-            .map_or(&[][..], Vec::as_slice);
+        let Lookup::Hit(index) = engine.listers_by_slot.find(self.work, slot)? else {
+            return error(format!("The slot {slot} was not indexed"));
+        };
+        let listers = index.get(&node).map_or(&[][..], Vec::as_slice);
         held.add(size_of_val(listers))?;
         Ok(listers.to_vec())
     }
@@ -2467,7 +2456,7 @@ impl Scope<'_> {
             candidates
                 .iter()
                 .copied()
-                .zip(totals)
+                .zip(totals.iter().copied())
                 .filter(|(node, total)| left.get(node).copied().unwrap_or(0.0) >= *total)
                 .map(|(node, _)| node),
             self.work,
@@ -2483,57 +2472,57 @@ impl Scope<'_> {
         })
     }
 
-    fn end_totals(&mut self, engine: &mut Engine, kind: &str, ends: &[i32]) -> Done<Vec<f64>> {
-        if !engine.end_totals.contains_key(kind) {
-            engine
-                .end_totals
-                .keep(self.work, kind.to_string(), Cache::default(), 0)?;
-        }
-        let known = engine.end_totals.get(kind).expect("made above");
-        let missing: Vec<i32> = ends
-            .iter()
-            .copied()
-            .filter(|node| !known.contains_key(node))
-            .collect();
+    fn end_totals(&mut self, engine: &mut Engine, kind: &str, ends: &[i32]) -> Done<Arc<Vec<f64>>> {
         self.work.steps(ends.len())?;
+        let keyed = self.work.take(size_of_val(ends))?;
+        let key = (kind.to_string(), ends.to_vec());
+        let frame = match engine.end_totals.find(self.work, &key)? {
+            Lookup::Hit(known) => return Ok(known.clone()),
+            Lookup::Build(frame) => frame,
+        };
+        let totals = Arc::new(self.count_ends(engine, kind, ends)?);
+        engine
+            .end_totals
+            .keep_arc(self.work, frame, key, totals.clone())?;
+        drop(keyed);
+        Ok(totals)
+    }
+
+    fn count_ends(&mut self, engine: &mut Engine, kind: &str, ends: &[i32]) -> Done<Vec<f64>> {
         let shape_at = engine.space.shape_at(kind)?;
         let (paired, subject) = {
             let shape = engine.space.shape_by(shape_at);
             (shape.paired, shape.subject)
         };
+        let mut totals = Held::with_capacity(ends.len(), self.work)?;
         if !paired {
-            let known = engine
-                .end_totals
-                .entered(self.work, kind)?
-                .expect("made above");
-            known.reserve(self.work, missing.len());
-            for node in missing {
+            for &node in ends {
                 let total = engine.space.total_by(shape_at, node, self.work)? as f64;
-                known.insert(self.work, node, total)?;
+                totals.push(total)?;
             }
-            return Ok(Self::totals_of(
-                engine.end_totals.get(kind).expect("made above"),
-                ends,
-            ));
+            return Ok(totals.into_parts().0);
         }
+        for _ in ends {
+            totals.push(0.0)?;
+        }
+        let (mut totals, held) = totals.into_parts();
+        let slot_of = {
+            let mut building = self
+                .work
+                .take(table_bytes_for::<(i32, usize)>(ends.len()))?;
+            let slot_of: FxMap<i32, usize> = ends
+                .iter()
+                .enumerate()
+                .map(|(at, &node)| (node, at))
+                .collect();
+            building.join(held);
+            (slot_of, building)
+        };
         let spec = engine.spec.clone();
-        let last = spec.subjects[subject].levels.last();
-        if missing.is_empty() {
-            return Ok(Self::totals_of(
-                engine.end_totals.get(kind).expect("made above"),
-                ends,
-            ));
-        }
-        let mut found: Vec<(i32, f64)> = missing.iter().map(|&node| (node, 0.0)).collect();
-        let slot_of: FxMap<i32, usize> = missing
-            .iter()
-            .enumerate()
-            .map(|(at, &node)| (node, at))
-            .collect();
-        if let Some(Level::Walk { walk, .. }) = last {
+        if let Some(Level::Walk { walk, .. }) = spec.subjects[subject].levels.last() {
             let model = engine.model(walk, self.work)?;
             let space = &mut engine.space;
-            model.each_hit(&missing, self.work, &mut |work, identity, reached| {
+            model.each_hit(ends, self.work, &mut |work, identity, reached| {
                 let mut total = 0.0;
                 work.steps(model.sources_of(identity).len())?;
                 for &source in model.sources_of(identity) {
@@ -2541,34 +2530,23 @@ impl Scope<'_> {
                 }
                 work.steps(reached.len())?;
                 for node in reached {
-                    if let Some(&slot) = slot_of.get(node) {
-                        found[slot].1 += total;
+                    if let Some(&slot) = slot_of.0.get(node) {
+                        totals[slot] += total;
                     }
                 }
                 Ok(())
             })?;
         } else {
             engine.each_end(kind, self.work, &mut |end, subjects| {
-                if let Some(&slot) = slot_of.get(&end) {
-                    found[slot].1 += subjects as f64;
+                if let Some(&slot) = slot_of.0.get(&end) {
+                    totals[slot] += subjects as f64;
                 }
             })?;
         }
-        let known = engine
-            .end_totals
-            .entered(self.work, kind)?
-            .expect("made above");
-        known.reserve(self.work, found.len());
-        for (node, total) in found {
-            known.insert(self.work, node, total)?;
+        for (at, node) in ends.iter().enumerate() {
+            totals[at] = totals[slot_of.0[node]];
         }
-        Ok(Self::totals_of(known, ends))
-    }
-
-    fn totals_of(known: &Cache<i32, f64>, ends: &[i32]) -> Vec<f64> {
-        ends.iter()
-            .map(|node| known.get(node).copied().unwrap_or(0.0))
-            .collect()
+        Ok(totals)
     }
 
     // Complemented values are relative to their universe, so a listed node not
@@ -3548,13 +3526,15 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{Caveat, Engine, HostMarks, Params, READINGS, Scope, SetBuilder, SubjectSet};
+    use std::time::Instant;
+
+    use super::{Caveat, Engine, HostMarks, Params, Scope, SetBuilder, SubjectSet};
     use crate::graph::records::Records;
     use crate::query::model::Model;
     use crate::query::overlays::{OverlayValues, Overlays, Predicate};
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
-    use crate::work::{Fail, Rule, Work, unmetered};
+    use crate::work::{Fail, Meter, Rule, Work, unmetered};
 
     #[test]
     fn reads_without_the_last_lowering_what_under_reads() {
@@ -3640,100 +3620,117 @@ mod tests {
         Engine::new(spec, records, HostMarks::default()).expect("engine")
     }
 
-    #[test]
-    fn drops_a_model_once_each_run_with_shadows_in_it_failed() {
-        let mut engine = engine();
-        let (mut first, mut later) = (unmetered(), unmetered());
-        let model = engine.model("route", &mut first).expect("model");
+    fn run_of(engine: &Engine, budget: f64, memory_limit: f64) -> Work {
+        engine.work(
+            "test",
+            &Meter {
+                budget,
+                time_limit_ms: f64::INFINITY,
+                memory_limit,
+                asked: Instant::now(),
+            },
+        )
+    }
+
+    // A model and one of its shadows, as a run builds them.
+    fn shadowed(engine: &mut Engine, work: &mut Work) -> Result<(), Fail> {
+        let model = engine.model("route", work)?;
         let context = model.context_of(7).expect("a rewrite");
-        let model = engine.model("route", &mut later).expect("model");
-        model.shadow(context, &mut later).expect("shadow");
-        engine.drop_run(&first);
-        assert!(engine.models.contains_key("route"));
-        engine.drop_run(&later);
-        assert!(!engine.models.contains_key("route"));
-
-        engine.model("route", &mut unmetered()).expect("model");
-        let mut failed = unmetered();
-        let kept = engine.model("route", &mut failed).expect("model");
-        kept.shadow(context, &mut failed).expect("shadow");
-        assert!(kept.drop_run(&unmetered()));
-        engine.drop_run(&failed);
-        assert!(engine.models.contains_key("route"));
-        assert!(!kept.drop_run(&unmetered()));
-    }
-
-    fn three_routes() -> (Engine, Arc<Model>) {
-        let mut engine = engine_of(
-            br#"{
-                "spec": "routes", "version": 1,
-                "s": [{ "n": [1] }, { "n": [2] }, {}],
-                "r": [{ "s": [0] }, { "s": [1] }, { "s": [2] }]
-            }"#,
-        );
-        let model = engine.model("route", &mut unmetered()).expect("model");
-        (engine, model)
+        model.shadow(context, work).map(|_| ())
     }
 
     #[test]
-    fn keeps_the_readings_asked_for_last() {
-        let (mut engine, model) = three_routes();
-        let read = |engine: &mut Engine, sources: &[i32]| {
-            let (reading, holding) = engine
-                .reading(&model, None, sources, &mut unmetered())
-                .expect("reading");
-            assert!(holding.is_none());
-            reading
-        };
-        let first = read(&mut engine, &[3]);
-        for sources in [&[4][..], &[5], &[3, 4]] {
-            read(&mut engine, sources);
+    fn charges_a_found_entry_what_building_it_cost() {
+        let mut engine = engine();
+        let mut cold = run_of(&engine, f64::INFINITY, f64::INFINITY);
+        shadowed(&mut engine, &mut cold).expect("cold");
+        let built = (cold.spent, cold.held());
+        drop(cold);
+        let mut warm = run_of(&engine, f64::INFINITY, f64::INFINITY);
+        shadowed(&mut engine, &mut warm).expect("warm");
+        assert_eq!((warm.spent, warm.held()), built);
+        assert_eq!(warm.built, 0.0);
+        shadowed(&mut engine, &mut warm).expect("again");
+        assert_eq!(warm.spent, built.0);
+    }
+
+    #[test]
+    fn fails_a_found_entry_where_building_it_fails() {
+        let mut engine = engine();
+        let mut cold = run_of(&engine, f64::INFINITY, f64::INFINITY);
+        shadowed(&mut engine, &mut cold).expect("cold");
+        let (steps, held) = (cold.spent, cold.held());
+        drop(cold);
+        for (budget, memory_limit) in [(steps - 1.0, f64::INFINITY), (f64::INFINITY, held - 1.0)] {
+            let failed = |engine: &mut Engine| {
+                let mut work = run_of(engine, budget, memory_limit);
+                let fail = shadowed(engine, &mut work).expect_err("past a limit");
+                let Fail::Budget { budget, .. } = fail else {
+                    panic!("a budget's failure");
+                };
+                (budget, work.spent, work.held())
+            };
+            let mut fresh = engine.fresh().expect("fresh");
+            assert_eq!(failed(&mut engine), failed(&mut fresh));
         }
-        assert!(Arc::ptr_eq(&first, &read(&mut engine, &[3])));
-        read(&mut engine, &[4, 5]);
-        assert_eq!(engine.readings.len(), READINGS);
-        assert!(!engine.readings.keys().any(|key| key.sources == [4]));
     }
 
     #[test]
-    fn keeps_a_reading_only_once_a_kept_one_is_free() {
-        let (mut engine, model) = three_routes();
-        let read = |engine: &mut Engine, sources: &[i32], work: &mut Work| {
+    fn drops_the_least_recently_used_past_the_cache_limit() {
+        let (mut engine, _) = three_routes();
+        let read = |engine: &mut Engine, sources: &[i32]| {
+            let before = engine.ledger.bytes();
+            let mut work = run_of(engine, f64::INFINITY, f64::INFINITY);
+            let model = engine.model("route", &mut work).expect("model");
             engine
-                .reading(&model, None, sources, work)
-                .expect("reading")
+                .reading(&model, None, sources, &mut work)
+                .expect("reading");
+            engine.ledger.bytes() - before
         };
-        let held: Vec<_> = [&[3][..], &[4], &[5], &[3, 4]]
+        let sizes: Vec<usize> = [&[3][..], &[4], &[5]]
             .into_iter()
-            .map(|sources| read(&mut engine, sources, &mut unmetered()).0)
+            .map(|sources| read(&mut engine, sources))
             .collect();
-        assert!(read(&mut engine, &[4, 5], &mut unmetered()).1.is_some());
-        drop(held);
-        let mut failed = unmetered();
-        assert!(read(&mut engine, &[4, 5], &mut failed).1.is_none());
-        engine.drop_run(&failed);
-        assert!(!engine.readings.keys().any(|key| key.sources == [4, 5]));
-        assert_eq!(engine.readings.len(), READINGS - 1);
-
-        let mut failed = unmetered();
-        let own = read(&mut engine, &[3, 5], &mut failed).0;
-        engine.drop_run(&failed);
-        assert!(!engine.readings.keys().any(|key| key.sources == [3, 5]));
-        drop(own);
-
-        let mut failed = unmetered();
-        let own = read(&mut engine, &[3, 5], &mut failed).0;
-        let later = read(&mut engine, &[3, 5], &mut unmetered()).0;
-        engine.drop_run(&failed);
-        assert!(engine.readings.keys().any(|key| key.sources == [3, 5]));
-        drop((own, later));
-
-        engine.default_memory_limit = 0.0;
-        assert!(read(&mut engine, &[3, 4, 5], &mut unmetered()).1.is_some());
+        read(&mut engine, &[3]);
+        let total = engine.ledger.bytes();
+        engine.ledger.set_limit((total - sizes[1]) as f64);
+        engine.settle();
+        let model = engine.models.peek("route").expect("model").clone();
+        let kept = |sources: &[i32]| {
+            engine.readings.contains_key(&super::ReadingKey {
+                walk: model.walk,
+                entry: None,
+                sources: sources.to_vec(),
+            })
+        };
+        assert_eq!((kept(&[3]), kept(&[4]), kept(&[5])), (true, false, true));
     }
 
     #[test]
-    fn drops_an_overlay_index_once_each_run_with_sets_in_it_failed() {
+    fn holds_an_entry_past_the_limit_only_while_a_run_or_value_holds_it() {
+        let (mut engine, model) = three_routes();
+        engine.ledger.set_limit(0.0);
+        let mut work = run_of(&engine, f64::INFINITY, f64::INFINITY);
+        let reading = engine
+            .reading(&model, None, &[3], &mut work)
+            .expect("reading");
+        engine.settle();
+        assert_eq!(engine.readings.len(), 1);
+        let again = engine
+            .reading(&model, None, &[3], &mut work)
+            .expect("again");
+        assert!(Arc::ptr_eq(&reading, &again));
+        work.unpin();
+        engine.settle();
+        assert_eq!(engine.readings.len(), 1);
+        drop((reading, again, model));
+        engine.settle();
+        assert!(engine.readings.is_empty());
+        assert_eq!(engine.ledger.bytes(), 0);
+    }
+
+    #[test]
+    fn drops_an_overlay_index_with_the_sets_in_it() {
         let overlays = Overlays {
             present: true,
             revision: 1.0,
@@ -3752,20 +3749,31 @@ mod tests {
             .collect(),
         };
         let mut engine = engine();
-        let (mut first, mut later) = (unmetered(), unmetered());
-        for (predicate, work) in [
-            (Predicate::Exists, &mut first),
-            (Predicate::Eq(json!(1)), &mut later),
-        ] {
+        for predicate in [Predicate::Exists, Predicate::Eq(json!(1))] {
+            let mut work = run_of(&engine, f64::INFINITY, f64::INFINITY);
             engine
                 .overlay_index
-                .matching(&mut engine.space, &overlays, "tag", &predicate, work)
+                .matching(&mut engine.space, &overlays, "tag", &predicate, &mut work)
                 .expect("set");
         }
-        engine.drop_run(&first);
-        assert_eq!(engine.overlay_index.indexed("tag"), Some(1));
-        engine.drop_run(&later);
+        assert_eq!(engine.overlay_index.indexed("tag"), Some(2));
+        engine.ledger.set_limit(0.0);
+        engine.settle();
         assert_eq!(engine.overlay_index.indexed("tag"), None);
+        assert_eq!(engine.ledger.bytes(), 0);
+    }
+
+    fn three_routes() -> (Engine, Arc<Model>) {
+        let mut engine = engine_of(
+            br#"{
+                "spec": "routes", "version": 1,
+                "s": [{ "n": [1] }, { "n": [2] }, {}],
+                "r": [{ "s": [0] }, { "s": [1] }, { "s": [2] }]
+            }"#,
+        );
+        let mut work = run_of(&engine, f64::INFINITY, f64::INFINITY);
+        let model = engine.model("route", &mut work).expect("model");
+        (engine, model)
     }
 
     fn rule(found: Result<HostMarks, Fail>) -> Option<Rule> {

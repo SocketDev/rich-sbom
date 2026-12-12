@@ -79,7 +79,7 @@ impl Cursor {
             match Items::new(value, &mut self.work) {
                 Ok(items) => self.items = Some(items),
                 Err(fail) => {
-                    self.fail(engine, fail)?;
+                    self.fail(fail)?;
                     return self.end(engine, largest);
                 }
             }
@@ -94,7 +94,7 @@ impl Cursor {
                 writer.run(value, items, &mut self.carried, max_bytes, &mut handles);
             let json = writer.finish();
             if let Some(fail) = failed {
-                self.fail(engine, fail)?;
+                self.fail(fail)?;
                 if written == 0 {
                     return self.end(engine, largest);
                 }
@@ -109,16 +109,13 @@ impl Cursor {
         self.end(engine, largest)
     }
 
-    // The answer goes before the run's cache entries, which keep what something still holds.
-    fn fail(&mut self, engine: &mut Engine, fail: Fail) -> Done<()> {
+    fn fail(&mut self, fail: Fail) -> Done<()> {
         self.items = None;
         let reported = reported::<()>(Err(fail));
         if let Ok(Err(failure)) = reported {
             self.outcome = Err(failure);
-            engine.drop_run(&self.work);
             return Ok(());
         }
-        engine.drop_run(&self.work);
         reported.map(|_| ())
     }
 
@@ -126,13 +123,15 @@ impl Cursor {
     fn end(&mut self, engine: &mut Engine, largest: usize) -> Done<Chunk> {
         self.ended = true;
         self.items = None;
-        let longest = self.fit(engine, largest)?;
+        let longest = self.fit(largest)?;
         if let Err(fail) = self.writing.resize(longest) {
             if self.outcome.is_ok() {
-                self.fail(engine, fail)?;
+                self.fail(fail)?;
             }
-            self.fit(engine, largest)?;
+            self.fit(largest)?;
         }
+        self.work.unpin();
+        engine.settle();
         Ok(Chunk {
             json: self.end_json(&self.work.stats()),
             handles: Handles::default(),
@@ -141,13 +140,13 @@ impl Cursor {
     }
 
     // Measured with its stats at their longest, so its stats never decide.
-    fn fit(&mut self, engine: &mut Engine, largest: usize) -> Done<usize> {
+    fn fit(&mut self, largest: usize) -> Done<usize> {
         let longest = self.end_json(&encode::LONGEST_STATS).len();
         if longest <= largest {
             return Ok(longest);
         }
         if self.outcome.is_ok() {
-            self.fail(engine, encode::too_long(largest))?;
+            self.fail(encode::too_long(largest))?;
         }
         self.unresolved.clear();
         self.incomplete.clear();
@@ -468,7 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn drops_a_failed_stream_s_entries_after_other_runs() {
+    fn charges_a_run_after_a_failed_stream_as_a_fresh_engine_would() {
         let stream = format!(
             r#"{{"op":"set","operation":"intersect","left":{{"op":"ends","input":{{"op":"subjects","kind":"leg"}}}},"right":{STOPS}}}"#
         );
@@ -484,10 +483,7 @@ mod tests {
         assert!(!items(&chunks, "nodes").is_empty());
         assert_eq!(ends_once_last(&chunks)["status"], "error");
         let again = ran(&mut kept, &stream).stats;
-        assert_eq!(
-            (again.steps, again.held, again.built),
-            (expected.steps, expected.held, expected.built)
-        );
+        assert_eq!((again.steps, again.held), (expected.steps, expected.held));
     }
 
     #[test]
@@ -588,10 +584,7 @@ mod tests {
         assert_eq!(end["error"]["kind"], "memory");
         let again = ran(&mut kept, &query).stats;
         let fresh = ran(&mut long_route(), &query).stats;
-        assert_eq!(
-            (again.steps, again.held, again.built),
-            (fresh.steps, fresh.held, fresh.built)
-        );
+        assert_eq!((again.steps, again.held), (fresh.steps, fresh.held));
     }
 
     #[test]

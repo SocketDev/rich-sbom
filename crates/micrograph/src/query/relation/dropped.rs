@@ -363,16 +363,10 @@ mod tests {
         let (model, _held) =
             Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
         let from = spec.walks[model.walk].from;
-        let (reading, held) =
+        let (reading, _held) =
             Reading::read(&model, from, &[6, 7], None, &mut unmetered()).expect("read");
-        let relation = Relation::build(
-            Arc::new(reading),
-            Some(held),
-            &[0],
-            &[0, 2, 3],
-            &mut unmetered(),
-        )
-        .expect("build");
+        let relation =
+            Relation::build(Arc::new(reading), &[0], &[0, 2, 3], &mut unmetered()).expect("build");
         let held = |keep: bool| {
             let mut work = unmetered();
             let found = relation

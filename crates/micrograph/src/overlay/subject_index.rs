@@ -2,12 +2,13 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use std::sync::Arc;
 
+use crate::cache::{Cache, Lookup, Shared};
 use crate::overlay::subject_graph::Graph;
 use crate::spec::{Level, PathTrie, Spec, UnionPart, Walk};
 use crate::util::bytes::arc_slice_bytes;
 use crate::util::order::sort_cost;
 use crate::util::packed::Packed;
-use crate::work::{Cache, Counted, Done, Work, error};
+use crate::work::{Counted, Done, Work, error};
 
 pub type List = Packed;
 
@@ -20,13 +21,18 @@ struct Walked {
     roots: RootsAt,
 }
 
+impl Shared for Walked {
+    fn shared(&self) -> bool {
+        self.list.shared() || self.roots.shared()
+    }
+}
+
 /// The lists of `GraphSubjectIndex` the engine reads: each distinct tree
 /// listed once.
 pub struct SubjectIndex {
     // A list below the top is kept by the prefix's last position, which alone
-    // fixes it, but a union's, which the level above fixes too.
+    // fixes it; a union by what it joins.
     lists: Cache<String, Cache<i32, List>>,
-    union_lists: Cache<String, Cache<(i32, i32), List>>,
     walks: Cache<String, Cache<i32, Walked>>,
     unions: Cache<String, List>,
     marks: Vec<u32>,
@@ -37,7 +43,6 @@ impl SubjectIndex {
     pub fn new(size: usize) -> SubjectIndex {
         SubjectIndex {
             lists: Cache::default(),
-            union_lists: Cache::default(),
             walks: Cache::default(),
             unions: Cache::default(),
             marks: vec![0; size],
@@ -45,11 +50,10 @@ impl SubjectIndex {
         }
     }
 
-    pub fn drop_run(&mut self, work: &Work) {
-        self.lists.drop_run_within(work);
-        self.union_lists.drop_run_within(work);
-        self.walks.drop_run_within(work);
-        self.unions.drop_run(work);
+    pub fn evict(&mut self, victims: &HashSet<u64>) {
+        self.lists.evict_nested(victims, |memo| memo.evict(victims));
+        self.walks.evict_nested(victims, |memo| memo.evict(victims));
+        self.unions.evict(victims);
     }
 
     /// The positions one level below `prefix`, listed and charged on first use.
@@ -105,22 +109,13 @@ impl SubjectIndex {
             .copied()
             .unwrap_or(-1);
         if let Level::Union { parts, .. } = at {
-            if let Some(found) = self
-                .union_lists
-                .get(memo_key)
-                .and_then(|memo| memo.get(&(above, key)))
-            {
-                return Ok((found.clone(), None));
-            }
             let list = self.union(spec, graph, parts, above, key, work)?;
-            // `unions` holds this list's bytes.
-            self.union_lists
-                .keep_within(work, memo_key, (above, key), list.clone(), 0)?;
             return Ok((list, None));
         }
-        if let Some(found) = self.lists.get(memo_key).and_then(|memo| memo.get(&key)) {
-            return Ok((found.clone(), None));
-        }
+        let frame = match self.lists.within(work, memo_key)?.find(work, &key)? {
+            Lookup::Hit(found) => return Ok((found.clone(), None)),
+            Lookup::Build(frame) => frame,
+        };
         let list: List = match at {
             Level::Slot { slot, .. } => {
                 let targets = graph.targets(key, *slot)?;
@@ -136,8 +131,10 @@ impl SubjectIndex {
             } => self.reach(graph, roots, *step, collect, *reached, *kind, key, work)?,
             Level::Block { .. } | Level::Walk { .. } | Level::Union { .. } => unreachable!(),
         };
+        let bytes = list.bytes();
         self.lists
-            .keep_within(work, memo_key, key, list.clone(), list.bytes())?;
+            .within(work, memo_key)?
+            .keep(work, frame, key, list.clone(), bytes)?;
         Ok((list, None))
     }
 
@@ -148,13 +145,11 @@ impl SubjectIndex {
         walk: &Walk,
         work: &mut Work,
     ) -> Done<Walked> {
-        if let Some(found) = self
-            .walks
-            .get(walk.name.as_str())
-            .and_then(|memo| memo.get(&node))
-        {
-            return Ok(found.clone());
-        }
+        let memo = self.walks.within(work, walk.name.as_str())?;
+        let frame = match memo.find(work, &node)? {
+            Lookup::Hit(found) => return Ok(found.clone()),
+            Lookup::Build(frame) => frame,
+        };
         let replaced = match walk.rewrite {
             Some(_) => Some(graph.rewrites(node, walk, work)?),
             None => None,
@@ -162,8 +157,13 @@ impl SubjectIndex {
         let roots = graph.targets(node, walk.roots)?.to_vec();
         let found = self.walk(graph, &roots, replaced.as_deref(), walk, work)?;
         let bytes = found.list.bytes() + arc_slice_bytes(&found.roots);
-        self.walks
-            .keep_within(work, walk.name.as_str(), node, found.clone(), bytes)?;
+        self.walks.within(work, walk.name.as_str())?.keep(
+            work,
+            frame,
+            node,
+            found.clone(),
+            bytes,
+        )?;
         Ok(found)
     }
 
@@ -192,9 +192,10 @@ impl SubjectIndex {
             }
         }
         let key = keys.join("|");
-        if let Some(known) = self.unions.get(&key) {
-            return Ok(known.clone());
-        }
+        let frame = match self.unions.find(work, &key)? {
+            Lookup::Hit(known) => return Ok(known.clone()),
+            Lookup::Build(frame) => frame,
+        };
         let mut lists = Vec::new();
         for part in parts {
             match part {
@@ -221,7 +222,8 @@ impl SubjectIndex {
             }
         }
         let union = List::from(union);
-        self.unions.keep(work, key, union.clone(), union.bytes())?;
+        let bytes = union.bytes();
+        self.unions.keep(work, frame, key, union.clone(), bytes)?;
         Ok(union)
     }
 
@@ -269,18 +271,23 @@ impl SubjectIndex {
         let replaced = replaced.filter(|map| !map.is_empty());
         let turn = self.next_turn();
         work.steps(roots.len())?;
+        let mut held = work.ticket();
         let mut listed = Vec::new();
-        let mut first_at = Vec::with_capacity(roots.len());
+        let mut first_at = Vec::new();
         let mut seen_roots = Vec::new();
         let mut stack: Vec<std::slice::Iter<i32>> = Vec::new();
         for &root in roots {
             if self.mark(root, turn) {
+                held.room(&mut first_at, 1)?;
                 first_at.push((root, listed.len() as u32));
+                held.room(&mut listed, 1)?;
                 listed.push(root);
                 let next = steps(root)?;
                 work.steps(next.len())?;
+                held.room(&mut stack, 1)?;
                 stack.push(next.iter());
             } else {
+                held.room(&mut seen_roots, 1)?;
                 seen_roots.push(root);
             }
             while let Some(top) = stack.last_mut() {
@@ -293,13 +300,17 @@ impl SubjectIndex {
                     .copied()
                     .unwrap_or(child);
                 if self.mark(child, turn) {
+                    held.room(&mut listed, 1)?;
                     listed.push(child);
                     let next = steps(child)?;
                     work.steps(next.len())?;
+                    held.room(&mut stack, 1)?;
                     stack.push(next.iter());
                 }
             }
         }
+        held.room(&mut first_at, seen_roots.len())?;
+        held.add(size_of_val(first_at.as_slice()) + size_of_val(listed.as_slice()))?;
         let roots = roots_at(&listed, first_at, seen_roots, work)?;
         Ok(Walked {
             list: listed.into(),
@@ -354,7 +365,7 @@ impl SubjectIndex {
                 }
             }
         }
-        held.add(found.len() * size_of::<i32>())?;
+        held.add(2 * found.len() * size_of::<i32>())?;
         let mut found: Vec<i32> = found.into_iter().collect();
         found.sort_unstable();
         Ok(found.into())

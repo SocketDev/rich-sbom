@@ -1,19 +1,18 @@
-use std::any::Any;
-use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash};
 use std::ops::Deref;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::util::bytes::{HeapBytes, exact, grown_table, shared_bytes, table_bytes};
+use crate::cache::{Cost, Ledger, Part, next_entry};
+use crate::util::bytes::{HeapBytes, exact, grown_table, table_bytes};
 use crate::util::hybrid::{Chunk, Chunks, Words};
 use crate::util::js::number;
 use crate::util::lists::Pacer;
-use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Budget {
@@ -117,6 +116,12 @@ pub fn default_memory_limit(document_bytes: usize) -> f64 {
     (MEMORY_PER_DOCUMENT_BYTE * document_bytes as f64).clamp(MEMORY_FLOOR, MEMORY_CEILING)
 }
 
+pub fn default_cache_limit(document_bytes: usize) -> f64 {
+    (document_bytes as f64)
+        .max(MEMORY_FLOOR)
+        .min(default_memory_limit(document_bytes))
+}
+
 /// The limits a run is metered against, its time counted from when it was asked for.
 pub struct Meter {
     pub budget: f64,
@@ -141,7 +146,7 @@ impl Meter {
 }
 
 /// What a run took: its time, steps, the most bytes it held at once, and the
-/// bytes of the cache entries it built (B5).
+/// bytes of the cache entries it kept (B5).
 #[derive(Serialize)]
 pub struct Stats {
     pub ms: f64,
@@ -151,16 +156,14 @@ pub struct Stats {
 }
 
 /// A run's meter: steps, wall time from when the run was asked for, the most
-/// it held at once (its log of the entries it built or wrote into, and what
-/// its tickets take while alive), and the cache entries it built, which its
-/// memory limit leaves out.
+/// it held at once (what its tickets take while alive, and the cache entries
+/// it uses), and the bytes of the entries it kept for later runs.
 pub struct Work {
     pub operator: String,
     pub limit: f64,
     pub time_limit_ms: f64,
     pub spent: f64,
     pub built: f64,
-    log: Ticket,
     live: Arc<Live>,
     started: Instant,
     paused_ms: f64,
@@ -168,8 +171,100 @@ pub struct Work {
     clock_at: f64,
     ticks: u32,
     run: u64,
-    wrote: FxHashMap<u64, Box<dyn Any + Send>>,
     chunks: Chunks,
+    ledger: Arc<Ledger>,
+    used: FxHashSet<u64>,
+    holding: Ticket,
+    frames: Vec<Building>,
+}
+
+/// The build of a cache entry a run is making, to end with [`crate::cache::Cache::keep`].
+#[must_use]
+pub struct Frame {
+    depth: usize,
+}
+
+// Levels count from where the build started, less the entries it used,
+// whose bytes the run holds apart.
+struct Building {
+    held: i64,
+    holding: i64,
+    steps: f64,
+    open: bool,
+    parts: Vec<Part>,
+    seen: FxHashSet<u64>,
+    // Its own, so what a build holds never depends on the run around it.
+    chunks: Vec<Chunks>,
+}
+
+// Each entry a run uses also takes a slot in its set of them: past a few
+// entries, at most this many bytes each, as hashbrown grows a set of `u64`.
+const USED_BYTES: usize = 24;
+
+fn pushed(parts: &mut Vec<Part>, part: Part) {
+    if let (
+        Some(Part::Own { steps, peak, end }),
+        Part::Own {
+            steps: more,
+            peak: higher,
+            end: after,
+        },
+    ) = (parts.last_mut(), &part)
+    {
+        *steps += more;
+        *peak = (*peak).max(*higher);
+        *end = *after;
+        return;
+    }
+    parts.push(part);
+}
+
+// What using an entry the run has not used costs it: the steps, the most
+// it would hold, and the bytes it would hold after, of the entry and each
+// entry its build used that the run has not.
+#[derive(Default)]
+struct Replay {
+    steps: f64,
+    peak: i64,
+    added: i64,
+    new: Vec<u64>,
+    seen: FxHashSet<u64>,
+}
+
+impl Replay {
+    fn of(
+        &mut self,
+        ledger: &Ledger,
+        used: &FxHashSet<u64>,
+        id: u64,
+        cost: &Cost,
+        level: i64,
+    ) -> bool {
+        self.seen.insert(id);
+        self.new.push(id);
+        let start = self.added;
+        let mut own = 0;
+        for part in &cost.parts {
+            match part {
+                Part::Own { steps, peak, end } => {
+                    self.steps += steps;
+                    self.peak = self.peak.max(level + self.added - start + peak);
+                    own = *end;
+                }
+                Part::Uses(dep, built) => {
+                    if used.contains(dep) || self.seen.contains(dep) {
+                        continue;
+                    }
+                    let at = level + self.added - start + own;
+                    if !ledger.alive(*dep) || !self.of(ledger, used, *dep, built, at) {
+                        return false;
+                    }
+                }
+            }
+        }
+        self.added += cost.held;
+        true
+    }
 }
 
 fn millis(elapsed: Duration) -> f64 {
@@ -288,10 +383,12 @@ pub fn unmetered() -> Work {
 /// What a run holds, shared with its tickets so each can refuse before it counts more.
 #[derive(Debug)]
 struct Live {
-    // The tickets', then the run's own: its log and chunk table.
+    // The tickets', then the run's own: its chunk tables.
     bytes: AtomicUsize,
     own: AtomicUsize,
     held: AtomicUsize,
+    // The most since a build's part began.
+    mark: AtomicUsize,
     limit: f64,
     operator: String,
 }
@@ -307,10 +404,15 @@ impl Live {
         if now as f64 > self.limit {
             return Err(budget_error(&self.operator, self.limit, Budget::Memory));
         }
-        if now > self.held.load(Ordering::Relaxed) {
-            self.held.fetch_max(now, Ordering::Relaxed);
+        if now > self.mark.load(Ordering::Relaxed) {
+            self.raise(now);
         }
         Ok(())
+    }
+
+    fn raise(&self, peak: usize) {
+        self.mark.fetch_max(peak, Ordering::Relaxed);
+        self.held.fetch_max(peak, Ordering::Relaxed);
     }
 }
 
@@ -528,234 +630,6 @@ impl Drop for Ticket {
         if self.bytes > 0 {
             self.live.bytes.fetch_sub(self.bytes, Ordering::Relaxed);
         }
-    }
-}
-
-static CACHES: AtomicU64 = AtomicU64::new(0);
-
-// Kept only for the later runs' entries it holds.
-const ORPHAN: u64 = u64::MAX;
-
-/// A cache whose entries name the run that built them, so a failed run's can be dropped (B6).
-pub struct Cache<K, V> {
-    table: HashMap<K, (u64, V), FxBuildHasher>,
-    id: u64,
-}
-
-impl<K, V> Default for Cache<K, V> {
-    fn default() -> Self {
-        Cache {
-            table: HashMap::default(),
-            id: CACHES.fetch_add(1, Ordering::Relaxed),
-        }
-    }
-}
-
-/// What a run wrote into one cache, to undo if it fails.
-struct Wrote<K> {
-    capacity: usize,
-    grown: usize,
-    built: Vec<K>,
-    entered: FxHashSet<K>,
-}
-
-fn wrote_in<K: Eq + Hash + Send + 'static>(
-    wrote: &mut FxHashMap<u64, Box<dyn Any + Send>>,
-    cache: u64,
-    capacity: usize,
-) -> &mut Wrote<K> {
-    wrote
-        .entry(cache)
-        .or_insert_with(|| {
-            Box::new(Wrote::<K> {
-                capacity,
-                grown: capacity,
-                built: Vec::new(),
-                entered: FxHashSet::default(),
-            })
-        })
-        .downcast_mut()
-        .expect("a cache's keys are of one type")
-}
-
-impl<K: Eq + Hash, V> Cache<K, V> {
-    pub fn get<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> Option<&V>
-    where
-        K: Borrow<Q>,
-    {
-        self.table.get(key).map(|(_, value)| value)
-    }
-
-    pub fn contains_key<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> bool
-    where
-        K: Borrow<Q>,
-    {
-        self.table.contains_key(key)
-    }
-
-    pub fn remove<Q: Eq + Hash + ?Sized>(&mut self, key: &Q)
-    where
-        K: Borrow<Q>,
-    {
-        self.table.remove(key);
-    }
-
-    pub fn clear(&mut self) {
-        self.table.clear();
-    }
-
-    pub fn keys(&self) -> impl Iterator<Item = &K> {
-        self.table.keys()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
-        self.table.iter().map(|(key, (_, value))| (key, value))
-    }
-
-    pub fn len(&self) -> usize {
-        self.table.len()
-    }
-
-    pub fn slot_bytes(&self) -> usize {
-        table_bytes::<(K, (u64, V))>(self.table.capacity())
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.table.is_empty()
-    }
-
-    #[cfg(feature = "measure")]
-    pub fn into_values(self) -> impl Iterator<Item = V> {
-        self.table.into_values().map(|(_, value)| value)
-    }
-}
-
-impl<K: HeapBytes + Clone + Eq + Hash + Send + 'static, V> Cache<K, V> {
-    /// The value under `key`, to write into: a failed run's drop finds it.
-    pub fn entered<Q: Eq + Hash + ?Sized>(
-        &mut self,
-        work: &mut Work,
-        key: &Q,
-    ) -> Done<Option<&mut V>>
-    where
-        K: Borrow<Q>,
-    {
-        let Some((known, (built, _))) = self.table.get_key_value(key) else {
-            return Ok(None);
-        };
-        if *built != work.run {
-            work.log_entered(self.id, self.table.capacity(), known)?;
-        }
-        Ok(self.table.get_mut(key).map(|(_, value)| value))
-    }
-
-    /// Makes room for `more` entries, keeping the slots it adds.
-    pub fn reserve(&mut self, work: &mut Work, more: usize) {
-        work.wrote::<K>(self.id, self.table.capacity());
-        work.keep_room(&mut self.table, more, 0);
-        work.grew::<K>(self.id, self.table.capacity());
-    }
-
-    /// Inserts into room `reserve` kept.
-    pub fn insert(&mut self, work: &mut Work, key: K, value: V) -> Done<()> {
-        work.log_built(self.id, self.table.capacity(), &key)?;
-        let room = self.table.capacity();
-        self.table.insert(key, (work.run, value));
-        debug_assert_eq!(self.table.capacity(), room, "inserted past the room kept");
-        Ok(())
-    }
-
-    /// Caches `value`, keeping its slot, its key and the `bytes` it holds.
-    pub fn keep(&mut self, work: &mut Work, key: K, value: V, bytes: usize) -> Done<()> {
-        work.log_built(self.id, self.table.capacity(), &key)?;
-        let run = work.run;
-        work.keep_room(&mut self.table, 1, key.heap_bytes() + bytes);
-        self.table.insert(key, (run, value));
-        work.grew::<K>(self.id, self.table.capacity());
-        Ok(())
-    }
-
-    pub fn drop_run(&mut self, work: &Work) {
-        self.drop_run_nested(work, |_| false);
-    }
-
-    /// Drops the entries `work`'s run built, after `drain` drops its writes
-    /// from each value it wrote into and says whether the value still holds
-    /// other runs' entries; such a value is kept for them (B6).
-    pub fn drop_run_nested(&mut self, work: &Work, mut drain: impl FnMut(&mut V) -> bool) {
-        let Some(wrote) = work.wrote_in::<K>(self.id) else {
-            return;
-        };
-        let mut orphans = false;
-        for key in &wrote.entered {
-            if let Some((built, value)) = self.table.get_mut(key)
-                && !drain(value)
-                && *built == ORPHAN
-            {
-                self.table.remove(key);
-                orphans = true;
-            }
-        }
-        for key in &wrote.built {
-            if let Some((built, value)) = self.table.get_mut(key)
-                && *built == work.run
-            {
-                if drain(value) {
-                    *built = ORPHAN;
-                } else {
-                    self.table.remove(key);
-                }
-            }
-        }
-        // An orphan's room was its failed builder's. Room a later run grew
-        // stays: shrinking it would cost what that run built.
-        if orphans && self.table.is_empty() {
-            self.table.shrink_to(0);
-        } else if self.table.capacity() == wrote.grown {
-            self.table.shrink_to(wrote.capacity);
-        }
-    }
-}
-
-impl<K: HeapBytes + Clone + Eq + Hash + Send + 'static, T: HeapBytes> Cache<K, Arc<T>> {
-    /// Caches a shared value, keeping its allocation and the bytes it holds.
-    pub fn keep_arc(&mut self, work: &mut Work, key: K, value: Arc<T>) -> Done<()> {
-        let bytes = shared_bytes(&value);
-        self.keep(work, key, value, bytes)
-    }
-}
-
-impl<K, J, V> Cache<K, Cache<J, V>>
-where
-    K: HeapBytes + Clone + Eq + Hash + Send + 'static,
-    J: HeapBytes + Clone + Eq + Hash + Send + 'static,
-{
-    /// Caches `value` under `inner` in the cache under `outer`, keeping that
-    /// cache too when it is new.
-    pub fn keep_within<Q: ToOwned<Owned = K> + Eq + Hash + ?Sized>(
-        &mut self,
-        work: &mut Work,
-        outer: &Q,
-        inner: J,
-        value: V,
-        bytes: usize,
-    ) -> Done<()>
-    where
-        K: Borrow<Q>,
-    {
-        if let Some(within) = self.entered(work, outer)? {
-            return within.keep(work, inner, value, bytes);
-        }
-        let mut within = Cache::default();
-        within.keep(work, inner, value, bytes)?;
-        self.keep(work, outer.to_owned(), within, 0)
-    }
-
-    pub fn drop_run_within(&mut self, work: &Work) {
-        self.drop_run_nested(work, |within| {
-            within.drop_run(work);
-            !within.is_empty()
-        });
     }
 }
 
@@ -1001,11 +875,19 @@ impl<T: HeapBytes> HeapBytes for Counted<T> {
 }
 
 impl Work {
+    /// A run of no engine: what it keeps, its caches' owner keeps.
     pub fn new(operator: &str, meter: &Meter) -> Self {
+        static DETACHED: LazyLock<Arc<Ledger>> = LazyLock::new(|| Ledger::new(f64::INFINITY));
+        Work::of(operator, meter, DETACHED.clone())
+    }
+
+    /// A run of an engine whose cache entries `ledger` keeps.
+    pub fn of(operator: &str, meter: &Meter, ledger: Arc<Ledger>) -> Self {
         let live = Arc::new(Live {
             bytes: AtomicUsize::new(0),
             own: AtomicUsize::new(0),
             held: AtomicUsize::new(0),
+            mark: AtomicUsize::new(0),
             limit: meter.memory_limit,
             operator: operator.to_string(),
         });
@@ -1015,7 +897,7 @@ impl Work {
             time_limit_ms: meter.time_limit_ms,
             spent: 0.0,
             built: 0.0,
-            log: Ticket {
+            holding: Ticket {
                 live: live.clone(),
                 bytes: 0,
             },
@@ -1030,8 +912,10 @@ impl Work {
             },
             ticks: TICKS_PER_CLOCK,
             run: RUNS.fetch_add(1, Ordering::Relaxed),
-            wrote: FxHashMap::default(),
             chunks: Chunks::default(),
+            ledger,
+            used: FxHashSet::default(),
+            frames: Vec::new(),
         };
         #[cfg(feature = "measure")]
         {
@@ -1049,74 +933,6 @@ impl Work {
     #[cfg(not(feature = "measure"))]
     fn audited(&self) {}
 
-    fn wrote<K: Eq + Hash + Send + 'static>(
-        &mut self,
-        cache: u64,
-        capacity: usize,
-    ) -> &mut Wrote<K> {
-        wrote_in(&mut self.wrote, cache, capacity)
-    }
-
-    fn wrote_in<K: 'static>(&self, cache: u64) -> Option<&Wrote<K>> {
-        let wrote = self.wrote.get(&cache)?;
-        Some(
-            wrote
-                .downcast_ref()
-                .expect("a cache's keys are of one type"),
-        )
-    }
-
-    fn grew<K: 'static>(&mut self, cache: u64, capacity: usize) {
-        let wrote: &mut Wrote<K> = self
-            .wrote
-            .get_mut(&cache)
-            .and_then(|wrote| wrote.downcast_mut())
-            .expect("logged before it grew");
-        wrote.grown = capacity;
-    }
-
-    fn log_built<K: HeapBytes + Clone + Eq + Hash + Send + 'static>(
-        &mut self,
-        cache: u64,
-        capacity: usize,
-        key: &K,
-    ) -> Done<()> {
-        self.log_room(cache, capacity, key.heap_bytes(), |wrote: &mut Wrote<K>| {
-            &mut wrote.built
-        })?;
-        self.wrote(cache, capacity).built.push(key.clone());
-        Ok(())
-    }
-
-    fn log_entered<K: HeapBytes + Clone + Eq + Hash + Send + 'static>(
-        &mut self,
-        cache: u64,
-        capacity: usize,
-        key: &K,
-    ) -> Done<()> {
-        if self.wrote::<K>(cache, capacity).entered.contains(key) {
-            return Ok(());
-        }
-        self.log_room(cache, capacity, key.heap_bytes(), |wrote: &mut Wrote<K>| {
-            &mut wrote.entered
-        })?;
-        self.wrote(cache, capacity).entered.insert(key.clone());
-        Ok(())
-    }
-
-    // The run holds its log of what it built and entered until it ends.
-    fn log_room<K: Eq + Hash + Send + 'static, R: Room>(
-        &mut self,
-        cache: u64,
-        capacity: usize,
-        bytes: usize,
-        of: impl Fn(&mut Wrote<K>) -> &mut R,
-    ) -> Done<()> {
-        self.log
-            .room(of(wrote_in(&mut self.wrote, cache, capacity)), 1)?;
-        self.log.add(bytes)
-    }
-
     pub fn run(&self) -> u64 {
         self.run
     }
@@ -1130,7 +946,7 @@ impl Work {
         }
     }
 
-    /// Counts a shared build the engine keeps: the engine's bytes, not the run's.
+    /// Counts bytes the engine keeps for later runs.
     pub fn keep(&mut self, bytes: usize) {
         self.built += bytes as f64;
         self.audited();
@@ -1139,7 +955,11 @@ impl Work {
     /// The run's chunk of `words`, a new one's room counted first.
     pub(crate) fn chunk(&mut self, words: &Words, count: u32) -> Done<Arc<Chunk>> {
         let live = &self.live;
-        let (found, _) = self.chunks.get(words, count, |more| live.admit(more))?;
+        let table = match self.frames.last_mut() {
+            Some(building) => building.chunks.last_mut().expect("a build's table"),
+            None => &mut self.chunks,
+        };
+        let (found, _) = table.get(words, count, |more| live.admit(more))?;
         self.owned();
         Ok(found)
     }
@@ -1160,27 +980,193 @@ impl Work {
         self.owned();
     }
 
-    // The run holds its chunk table until it ends, like its log.
+    // The run holds its chunk tables until it ends.
     fn owned(&self) {
-        self.live.own.store(self.chunks.bytes(), Ordering::Relaxed);
+        let builds: usize = self
+            .frames
+            .iter()
+            .flat_map(|building| &building.chunks)
+            .map(Chunks::bytes)
+            .sum();
+        self.live
+            .own
+            .store(self.chunks.bytes() + builds, Ordering::Relaxed);
         self.audited();
+    }
+
+    pub(crate) fn uses(&self, id: u64) -> bool {
+        self.used.contains(&id)
+    }
+
+    pub(crate) fn ledger(&self) -> &Arc<Ledger> {
+        &self.ledger
+    }
+
+    /// Whether the run may use the kept entry `id`: once it is charged what
+    /// building it cost, unless it used it before. A run that cannot pay
+    /// builds it again instead, failing as that build would, and so does one
+    /// whose entry's build used another that is gone.
+    pub(crate) fn found(&mut self, id: u64, cost: &Arc<Cost>) -> Done<bool> {
+        let seen = self
+            .frames
+            .last()
+            .is_none_or(|building| building.seen.contains(&id));
+        if self.used.contains(&id) {
+            if !seen {
+                self.interrupt();
+                self.resumed(id, cost.clone());
+            }
+            return Ok(true);
+        }
+        let level = self.live.now() as i64;
+        let mut replay = Replay {
+            peak: level,
+            ..Replay::default()
+        };
+        let whole = replay.of(&self.ledger, &self.used, id, cost, level);
+        if !whole || self.spent + replay.steps > self.limit || replay.peak as f64 > self.live.limit
+        {
+            return Ok(false);
+        }
+        self.interrupt();
+        self.step(replay.steps)?;
+        self.live.raise(replay.peak as usize);
+        self.holding.add(replay.added as usize)?;
+        self.ledger.pin(&replay.new);
+        self.used.extend(replay.new);
+        if !seen {
+            self.resumed(id, cost.clone());
+        }
+        Ok(true)
+    }
+
+    /// Begins building an entry, within the build of any entry under way.
+    pub(crate) fn open(&mut self) -> Frame {
+        self.interrupt();
+        let now = self.live.now();
+        self.frames.push(Building {
+            held: now as i64,
+            holding: self.holding.bytes() as i64,
+            steps: self.spent,
+            open: true,
+            parts: Vec::new(),
+            seen: FxHashSet::default(),
+            chunks: vec![Chunks::default()],
+        });
+        self.live.mark.store(now, Ordering::Relaxed);
+        Frame {
+            depth: self.frames.len() - 1,
+        }
+    }
+
+    // Ends the part of the innermost build under way, before another entry's.
+    fn interrupt(&mut self) {
+        let now = self.live.now() as i64;
+        let mark = self.live.mark.load(Ordering::Relaxed) as i64;
+        let holding = self.holding.bytes() as i64;
+        let spent = self.spent;
+        if let Some(building) = self.frames.last_mut()
+            && building.open
+        {
+            let base = building.held + holding - building.holding;
+            pushed(
+                &mut building.parts,
+                Part::Own {
+                    steps: spent - building.steps,
+                    peak: mark - base,
+                    end: now - base,
+                },
+            );
+            building.open = false;
+        }
+    }
+
+    // The innermost build used entry `id`, and goes on.
+    fn resumed(&mut self, id: u64, cost: Arc<Cost>) {
+        let now = self.live.now();
+        if let Some(building) = self.frames.last_mut() {
+            building.parts.push(Part::Uses(id, cost));
+            building.seen.insert(id);
+            building.steps = self.spent;
+            building.open = true;
+            self.live.mark.store(now, Ordering::Relaxed);
+        }
+    }
+
+    // A build that failed but whose run went on is part of the one around it.
+    fn abandon(&mut self, depth: usize) {
+        while self.frames.len() > depth + 1 {
+            self.interrupt();
+            let inner = self.frames.pop().expect("deeper");
+            let outer = self.frames.last_mut().expect("outer");
+            let offset = inner.held - outer.held - (inner.holding - outer.holding);
+            for part in inner.parts {
+                let part = match part {
+                    Part::Own { steps, peak, end } => Part::Own {
+                        steps,
+                        peak: peak + offset,
+                        end: end + offset,
+                    },
+                    uses => uses,
+                };
+                pushed(&mut outer.parts, part);
+            }
+            outer.seen.extend(inner.seen);
+            outer.chunks.extend(inner.chunks);
+            outer.steps = self.spent;
+            outer.open = true;
+            self.live.mark.store(self.live.now(), Ordering::Relaxed);
+        }
+    }
+
+    /// Ends the build `frame` began, the run holding `bytes` for the entry
+    /// besides what its tickets count, and what that build cost.
+    pub(crate) fn close(&mut self, frame: Frame, bytes: usize) -> Done<(u64, Arc<Cost>)> {
+        self.abandon(frame.depth);
+        let building = self.frames.last_mut().expect("a build under way");
+        let chunks: usize = building.chunks.iter().map(Chunks::named).sum();
+        building.chunks.clear();
+        self.owned();
+        self.interrupt();
+        let mut building = self.frames.pop().expect("a build under way");
+        let added = bytes + chunks + USED_BYTES;
+        if let Err(fail) = self.holding.add(added) {
+            if let Some(outer) = self.frames.last_mut() {
+                outer.steps = self.spent;
+                outer.open = true;
+                self.live.mark.store(self.live.now(), Ordering::Relaxed);
+            }
+            return Err(fail);
+        }
+        let end = match building.parts.last() {
+            Some(Part::Own { end, .. }) => *end,
+            _ => 0,
+        } + added as i64;
+        pushed(
+            &mut building.parts,
+            Part::Own {
+                steps: 0.0,
+                peak: end,
+                end,
+            },
+        );
+        let cost = Arc::new(Cost {
+            parts: building.parts.into_boxed_slice(),
+            held: end,
+        });
+        let id = next_entry();
+        self.used.insert(id);
+        self.resumed(id, cost.clone());
+        Ok((id, cost))
+    }
+
+    /// Ends the run's use of the cache: what it used may go.
+    pub fn unpin(&mut self) {
+        self.ledger.unpin(self.used.drain());
     }
 
     pub fn held(&self) -> f64 {
         self.live.held.load(Ordering::Relaxed) as f64
-    }
-
-    /// Makes room for `more` entries, keeping the slots it adds and `bytes` besides.
-    fn keep_room<K: Eq + Hash, V, S: BuildHasher>(
-        &mut self,
-        table: &mut HashMap<K, V, S>,
-        more: usize,
-        bytes: usize,
-    ) {
-        let capacity = table.capacity();
-        table.reserve(more);
-        let slots = table_bytes::<(K, V)>(table.capacity()) - table_bytes::<(K, V)>(capacity);
-        self.keep(slots + bytes);
     }
 
     pub fn ticket(&self) -> Ticket {
@@ -1288,9 +1274,17 @@ impl Work {
     }
 }
 
-#[cfg(feature = "measure")]
 impl Drop for Work {
     fn drop(&mut self) {
+        self.unpin();
+        #[cfg(feature = "measure")]
+        self.unaudited();
+    }
+}
+
+impl Work {
+    #[cfg(feature = "measure")]
+    fn unaudited(&self) {
         let mine = Arc::as_ptr(&self.live).cast_mut();
         let _ = audit::LIVE.compare_exchange(
             mine,
@@ -1305,8 +1299,7 @@ impl Drop for Work {
 mod tests {
     use std::time::Instant;
 
-    use super::{Cache, Meter, Work};
-    use crate::util::bytes::HeapBytes;
+    use super::{Meter, Work};
 
     fn work(memory_limit: f64) -> Work {
         Work::new(
@@ -1419,87 +1412,6 @@ mod tests {
     }
 
     #[test]
-    fn drops_a_run_s_entries_after_a_later_run_touched_the_cache() {
-        let mut cache: Cache<i32, i32> = Cache::default();
-        let (mut first, mut later) = (work(f64::INFINITY), work(f64::INFINITY));
-        cache.keep(&mut first, 1, 1, 0).expect("keep");
-        cache.keep(&mut later, 2, 2, 0).expect("keep");
-        cache.drop_run(&first);
-        assert!(!cache.contains_key(&1));
-        assert!(cache.contains_key(&2));
-    }
-
-    #[test]
-    fn keeps_an_outer_entry_while_another_run_s_entries_live_in_it() {
-        let both = |drop_first: bool| {
-            let mut cache: Cache<String, Cache<i32, u32>> = Cache::default();
-            let (mut first, mut later) = (work(f64::INFINITY), work(f64::INFINITY));
-            cache
-                .keep_within(&mut first, "walk", 1, 10, 0)
-                .expect("keep");
-            cache
-                .keep_within(&mut later, "walk", 2, 20, 0)
-                .expect("keep");
-            cache.drop_run_within(if drop_first { &first } else { &later });
-            let within = cache.get("walk").expect("kept");
-            (within.get(&1).copied(), within.get(&2).copied())
-        };
-        assert_eq!(both(true), (None, Some(20)));
-        assert_eq!(both(false), (Some(10), None));
-        let mut cache: Cache<String, Cache<i32, u32>> = Cache::default();
-        let mut failed = work(f64::INFINITY);
-        cache
-            .keep_within(&mut failed, "walk", 1, 10, 0)
-            .expect("keep");
-        cache.drop_run_within(&failed);
-        assert!(cache.is_empty());
-    }
-
-    #[test]
-    fn drops_an_outer_entry_once_each_run_with_entries_in_it_failed() {
-        let mut cache: Cache<String, Cache<i32, u32>> = Cache::default();
-        let (mut first, mut later) = (work(f64::INFINITY), work(f64::INFINITY));
-        cache
-            .keep_within(&mut first, "walk", 1, 10, 0)
-            .expect("keep");
-        cache
-            .keep_within(&mut later, "walk", 2, 20, 0)
-            .expect("keep");
-        cache.drop_run_within(&first);
-        assert!(cache.contains_key("walk"));
-        cache.drop_run_within(&later);
-        assert!(!cache.contains_key("walk"));
-        assert_eq!(cache.slot_bytes(), 0);
-    }
-
-    #[test]
-    fn charges_a_retry_as_if_the_failed_run_never_ran() {
-        let retried = |fail_first: bool| {
-            let mut cache: Cache<i32, i32> = Cache::default();
-            if fail_first {
-                let mut failed = work(f64::INFINITY);
-                for key in 0..40 {
-                    cache.keep(&mut failed, key, key, 0).expect("keep");
-                }
-                cache
-                    .keep(&mut work(f64::INFINITY), 100, 0, 0)
-                    .expect("keep");
-                cache.drop_run(&failed);
-            } else {
-                cache
-                    .keep(&mut work(f64::INFINITY), 100, 0, 0)
-                    .expect("keep");
-            }
-            let mut retry = work(f64::INFINITY);
-            for key in 0..40 {
-                cache.keep(&mut retry, key, key, 0).expect("keep");
-            }
-            (retry.held(), retry.built, cache.slot_bytes())
-        };
-        assert_eq!(retried(true), retried(false));
-    }
-
-    #[test]
     fn stops_its_clock_while_paused() {
         let mut work = work(f64::INFINITY);
         work.pause();
@@ -1507,125 +1419,6 @@ mod tests {
         assert!(work.ms() < 30.0);
         work.resume();
         assert!(work.ms() < 30.0);
-    }
-
-    #[test]
-    fn keeps_within_a_new_or_known_cache() {
-        let mut work = work(f64::INFINITY);
-        let mut cache: Cache<String, Cache<i32, u32>> = Cache::default();
-        for (at, value) in [(1, 10), (2, 20)] {
-            cache
-                .keep_within(&mut work, "walk", at, value, 0)
-                .expect("keep");
-        }
-        assert_eq!(cache.keys().count(), 1);
-        assert_eq!(
-            cache.get("walk").and_then(|within| within.get(&2)),
-            Some(&20)
-        );
-    }
-
-    #[test]
-    fn drops_only_the_entries_of_the_run_dropped() {
-        let mut cache: Cache<String, u32> = Cache::default();
-        let mut earlier = work(f64::INFINITY);
-        cache.keep(&mut earlier, "kept".into(), 1, 0).expect("keep");
-        let mut failed = work(f64::INFINITY);
-        cache
-            .keep(&mut failed, "dropped".into(), 2, 0)
-            .expect("keep");
-        cache.drop_run(&failed);
-        assert_eq!(cache.get("kept"), Some(&1));
-        assert_eq!(cache.get("dropped"), None);
-    }
-
-    #[test]
-    fn keeps_the_room_earlier_runs_paid_for() {
-        let mut cache: Cache<String, u32> = Cache::default();
-        cache.reserve(&mut work(f64::INFINITY), 8);
-        let paid = cache.slot_bytes();
-        let mut failed = work(f64::INFINITY);
-        cache
-            .keep(&mut failed, "dropped".into(), 1, 0)
-            .expect("keep");
-        cache.drop_run(&failed);
-        assert_eq!(cache.slot_bytes(), paid);
-    }
-
-    #[test]
-    fn gives_back_the_room_a_failed_run_reserved() {
-        let mut cache: Cache<String, u32> = Cache::default();
-        let mut failed = work(f64::INFINITY);
-        cache.reserve(&mut failed, 8);
-        assert!(cache.slot_bytes() > 0);
-        cache.drop_run(&failed);
-        assert_eq!(cache.slot_bytes(), 0);
-    }
-
-    #[test]
-    fn drops_no_later_run_s_entry_under_a_key_the_failed_run_built() {
-        let mut cache: Cache<String, u32> = Cache::default();
-        let (mut failed, mut later) = (work(f64::INFINITY), work(f64::INFINITY));
-        cache.keep(&mut failed, "key".into(), 1, 0).expect("keep");
-        cache.remove("key");
-        cache.keep(&mut later, "key".into(), 2, 0).expect("keep");
-        cache.drop_run(&failed);
-        assert_eq!(cache.get("key"), Some(&2));
-    }
-
-    #[test]
-    fn keeps_room_earlier_runs_paid_for_after_removals() {
-        let mut cache: Cache<i32, i32> = Cache::default();
-        let mut earlier = work(f64::INFINITY);
-        for key in 0..40 {
-            cache.keep(&mut earlier, key, key, 0).expect("keep");
-        }
-        for key in 1..40 {
-            cache.remove(&key);
-        }
-        let paid = cache.slot_bytes();
-        let mut failed = work(f64::INFINITY);
-        cache.keep(&mut failed, 100, 0, 0).expect("keep");
-        cache.drop_run(&failed);
-        assert_eq!(cache.slot_bytes(), paid);
-        cache.drop_run(&work(f64::INFINITY));
-        assert_eq!(cache.slot_bytes(), paid);
-    }
-
-    #[test]
-    fn keeps_the_room_a_later_run_grew() {
-        let mut cache: Cache<i32, i32> = Cache::default();
-        let (mut failed, mut later) = (work(f64::INFINITY), work(f64::INFINITY));
-        cache.keep(&mut failed, -1, 0, 0).expect("keep");
-        cache.reserve(&mut later, 1000);
-        for key in 0..40 {
-            cache.insert(&mut later, key, key).expect("insert");
-        }
-        let grown = cache.slot_bytes();
-        cache.drop_run(&failed);
-        assert_eq!(cache.slot_bytes(), grown);
-        assert!(!cache.contains_key(&-1));
-    }
-
-    #[test]
-    fn holds_nothing_a_failed_log_would_have_held() {
-        let mut cache: Cache<String, u32> = Cache::default();
-        let mut work = work(1.0);
-        assert!(cache.keep(&mut work, "key".into(), 1, 0).is_err());
-        assert_eq!((work.held(), work.built), (0.0, 0.0));
-        assert!(!cache.contains_key("key"));
-        cache.drop_run(&work);
-    }
-
-    #[test]
-    fn holds_the_keys_it_logs() {
-        let mut cache: Cache<String, u32> = Cache::default();
-        let mut logged = work(f64::INFINITY);
-        let key = "a long enough key to own heap bytes".to_string();
-        let bytes = key.heap_bytes();
-        cache.keep(&mut logged, key, 1, 0).expect("keep");
-        assert!(logged.held() >= bytes as f64);
-        assert!(logged.built >= bytes as f64);
     }
 
     #[test]
