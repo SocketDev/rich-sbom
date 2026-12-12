@@ -60,14 +60,16 @@ export type MicroSBOMValidateOptions = {
   readonly lockfileForm?: boolean
   // As loading takes it (`GraphOverlayLoadOptions`).
   readonly itemBudget?: number
+  // Bounds the subject trees listed and the subjects the overlay walk visits.
+  readonly treeBudget?: number
 }
 
 /**
  * A document's JSON text, checked by the engine: breaks of W1 or W2 are
  * reported alone, as later rules read edges; overlays and the lockfile form
  * are checked once the core breaks none. Throws a `GraphTextError` for text
- * that is not I-JSON, and a `GraphBudgetError` past `itemBudget`. The bytes
- * must not change until it settles.
+ * that is not I-JSON, and a `GraphBudgetError` past `itemBudget` or
+ * `treeBudget`. The bytes must not change until it settles.
  */
 export async function validateMicroSBOM<Values>(
   document: Uint8Array | string,
@@ -81,7 +83,7 @@ export async function validateMicroSBOM<Values>(
 export async function microSBOMValidation<Values>(
   document: Uint8Array | string,
   registry: GraphOverlayRegistry<Values>,
-  { lockfileForm = true, itemBudget }: MicroSBOMValidateOptions = {},
+  { lockfileForm = true, itemBudget, treeBudget }: MicroSBOMValidateOptions = {},
 ): Promise<MicroSBOMValidation> {
   defineGraphOverlayRegistry(registry)
   const bytes = graphTextBytes(document)
@@ -91,7 +93,11 @@ export async function microSBOMValidation<Values>(
       SPEC.native,
       bytes,
       ...nativeOverlayRegistries(SPEC, registry, MICRO_SBOM_BUILT_INS),
-      { lockfileForm, ...(itemBudget === undefined ? {} : { itemBudget }) },
+      {
+        lockfileForm,
+        ...(itemBudget === undefined ? {} : { itemBudget }),
+        ...(treeBudget === undefined ? {} : { treeBudget }),
+      },
     )
   } catch (error) {
     throw graphOverlayEngineError(error)

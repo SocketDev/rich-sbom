@@ -71,6 +71,7 @@ pub fn overlay_problems(
     registry: &Registry,
     built_ins: impl Into<Arc<Registry>>,
     budget: Option<f64>,
+    tree_budget: f64,
     kept: &[&str],
 ) -> Read<OverlayProblems> {
     let Document {
@@ -164,7 +165,7 @@ pub fn overlay_problems(
     }
     let overlays = registered(&owners, &overlay.scoped);
     let graph = Graph::new(&spec, records);
-    let mut trees = Trees::new(spec.clone(), graph, TreeMeter::new(f64::INFINITY));
+    let mut trees = Trees::new(spec.clone(), graph, TreeMeter::new(tree_budget));
     let report = |error: &OverlayError, path: &[i32]| {
         let at: Vec<String> = path
             .iter()
@@ -282,6 +283,8 @@ fn overlay_values<'a>(
     }
     let pool = reader.pool_ref();
     for (subject, of_subject) in &by_subject {
+        let subjects = trees.count(subject, &[])?.unwrap_or(0.0);
+        trees.meter.charge(subjects)?;
         trees.for_each(subject, &mut |path| {
             for &at in of_subject {
                 let Ok(walk) = &mut walks[at] else { continue };
@@ -342,6 +345,9 @@ pub struct ValidateOptions {
     /// untrusted document can make far larger than itself.
     pub lockfile_form: bool,
     pub item_budget: Option<f64>,
+    /// Bounds the subject trees listed and the subjects the overlay walk
+    /// visits, each charged once.
+    pub tree_budget: f64,
 }
 
 /// The core rules, then, where they find no break, the overlay rules and
@@ -394,6 +400,7 @@ pub fn validate(
         registry,
         built_ins,
         options.item_budget,
+        options.tree_budget,
         &kept,
     )?;
     found.problems = problems;

@@ -22,8 +22,8 @@ impl TreeMeter {
         TreeMeter { used: 0.0, limit }
     }
 
-    pub fn charge(&mut self, reads: usize) -> Read<()> {
-        self.used += reads as f64;
+    pub fn charge(&mut self, reads: f64) -> Read<()> {
+        self.used += reads;
         if self.used > self.limit {
             return Err(Refusal::Budget {
                 budget: Budget::Tree,
@@ -423,7 +423,7 @@ impl Trees {
         let turn = self.next_turn();
         let mut union = Vec::new();
         for list in &lists {
-            self.meter.charge(list.len())?;
+            self.meter.charge(list.len() as f64)?;
             for &dependency in list.iter() {
                 if self.mark(dependency, turn) {
                     union.push(dependency);
@@ -479,7 +479,7 @@ impl Trees {
         let mut listed = Vec::new();
         let mut stack: Vec<(Vec<i32>, usize)> = Vec::new();
         for &root in roots {
-            self.meter.charge(1)?;
+            self.meter.charge(1.0)?;
             if self.mark(root, turn) {
                 listed.push(root);
                 stack.push((self.steps(root, walk)?, 0));
@@ -494,7 +494,7 @@ impl Trees {
                     .and_then(|map| map.get(&child))
                     .copied()
                     .unwrap_or(child);
-                self.meter.charge(1)?;
+                self.meter.charge(1.0)?;
                 if self.mark(child, turn) {
                     listed.push(child);
                     stack.push((self.steps(child, walk)?, 0));
@@ -542,7 +542,7 @@ impl Trees {
             Ok(())
         })?;
         for nodes in reads {
-            self.meter.charge(nodes.len())?;
+            self.meter.charge(nodes.len() as f64)?;
             for node in nodes {
                 if self.mark(node, turn) {
                     pending.push(node);
@@ -560,7 +560,7 @@ impl Trees {
                 }
             }
             let next = self.graph.targets(node, step)?.to_vec();
-            self.meter.charge(next.len())?;
+            self.meter.charge(next.len() as f64)?;
             for node in next {
                 if self.mark(node, turn) {
                     pending.push(node);
