@@ -35,3 +35,4 @@ Each directory in the table shows one idea of MicroSBOM:
 - [galaxy](galaxy): a spinning galaxy of up to millions of systems; reach streams in, and each faction flies its own routes. `pnpm run build:native && pnpm run build && node examples/galaxy/server.ts`
 - [rain](rain): paint rain on an island; rivers grow from the count of rain reaching each cell. `pnpm run build:native && pnpm run build && node examples/rain/server.ts`
 - [xray](xray): a micrograph beside the CycloneDX JSON of the same facts, lighting the bytes a `why` reads. `pnpm run build:native && pnpm run build && node examples/xray/server.ts`
+- [pedigree](pedigree): exact counts of lines of descent in an invented royal lineage, as a fan chart. `pnpm run build:native && pnpm run build && node examples/pedigree/server.ts`

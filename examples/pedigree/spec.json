@@ -1,0 +1,77 @@
+{
+  "name": "pedigree",
+  "version": 1,
+  "inputTypeMember": "of",
+  "rules": {
+    "header": "P0",
+    "version": "P1",
+    "record": "P2",
+    "member": "P3",
+    "target": "P3",
+    "form": "P4",
+    "emptyList": "P5",
+    "lists": "P6",
+    "blocks": "P7",
+    "shared": "P8",
+    "reachable": "P9",
+    "unknown": "P13"
+  },
+  "kinds": [
+    {
+      "name": "person",
+      "identity": [
+        { "name": "id", "type": "string" },
+        { "name": "unresolved", "type": "flag" },
+        { "name": "incomplete", "type": "flag" }
+      ],
+      "slots": [{ "role": "parents", "arity": "set", "target": "person" }],
+      "keys": { "id": "i", "unresolved": "u", "incomplete": "c", "parents": "p" },
+      "forms": [
+        { "name": "person" },
+        { "name": "unresolved", "flags": ["unresolved"] },
+        { "name": "incomplete", "flags": ["unresolved", "incomplete"] }
+      ],
+      "defaultForm": "person"
+    },
+    {
+      "name": "chronicle",
+      "identity": [{ "name": "title", "type": "string" }],
+      "slots": [{ "role": "heirs", "arity": "set", "target": "person", "required": true }],
+      "keys": { "title": "t", "heirs": "h" }
+    }
+  ],
+  "blocks": [
+    { "kind": "person", "key": "p" },
+    { "kind": "chronicle", "key": "x" }
+  ],
+  "declarations": {
+    "name": "declaration",
+    "key": "e",
+    "keys": { "name": "n", "subject": "s", "repeatable": "r", "shared": "h", "value": "v", "uses": "u" }
+  },
+  "chunks": {
+    "name": "chunk",
+    "key": "c",
+    "keys": { "name": "n", "declaration": "d", "value": "v" }
+  },
+  "overlays": {
+    "name": "overlay",
+    "key": "o",
+    "keys": { "name": "n", "scope": "s", "subjects": "u", "values": "v", "column": "c", "lengths": "l", "at": "a", "entries": "e", "declaration": "d" }
+  },
+  "roots": "chronicle",
+  "nodeRules": [
+    { "rule": "P10", "check": "nonEmpty", "kind": "chronicle", "slot": "heirs", "detail": "the chronicle names no heir" }
+  ],
+  "cycles": { "rule": "P11", "through": [] },
+  "references": { "rule": "P12", "forward": [{ "kind": "person", "slot": "parents" }] },
+  "walks": {
+    "descent": { "from": "person", "roots": "parents", "step": "parents", "unresolved": "unresolved", "incomplete": "incomplete" }
+  },
+  "subjects": {
+    "person": [{ "block": "person" }],
+    "parentage": [{ "block": "person" }, { "slot": "parents" }]
+  },
+  "lifts": [],
+  "extensions": []
+}

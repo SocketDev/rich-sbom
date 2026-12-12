@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>μgraph pedigree collapse</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <span class="brand"><span class="mark">μ</span><span>Pedigree Collapse</span></span>
+    <span class="live" id="live"><span class="pulse"></span><span id="status">starting</span></span>
+    <div class="seg" id="theme" role="group" aria-label="Theme">
+      <button data-theme="auto" aria-pressed="true">Auto</button>
+      <button data-theme="light" aria-pressed="false">Light</button>
+      <button data-theme="dark" aria-pressed="false">Dark</button>
+    </div>
+  </div>
+</header>
+<main>
+  <section class="readout" id="readout" aria-label="Live readout"></section>
+  <div class="stage">
+    <section class="panel">
+      <h3><span id="who"></span><span id="whoNote"></span></h3>
+      <canvas id="fan" role="img" aria-label="A fan chart of the chosen person's ancestors; repeated ancestors glow gold"></canvas>
+      <p class="hint" id="hover"></p>
+    </section>
+    <aside class="panel">
+      <h3>Centre <span id="count"></span></h3>
+      <label class="field">Find <input id="find" type="search" placeholder="name or id" autocomplete="off"></label>
+      <ul class="people" id="found"></ul>
+      <label class="field">Rings <output id="ringsOut"></output>
+        <input type="range" id="rings" step="1">
+      </label>
+      <h3 style="margin-top:12px">Most lines of descent <span>exact</span></h3>
+      <ol class="people top" id="repeated"></ol>
+    </aside>
+  </div>
+  <div class="stage">
+    <section class="panel">
+      <h3>The houses <span>synthetic, generated from the seed</span></h3>
+      <ul class="people houses" id="houses"></ul>
+      <div class="facts" id="facts"></div>
+    </section>
+    <section class="panel">
+      <h3>From the chronicle <span>unions of note among the ancestors shown</span></h3>
+      <ul class="people chronicle" id="chronicle"></ul>
+    </section>
+    <section class="panel">
+      <h3>The queries <span>compiled once per rings shown; each run passes ids as params</span></h3>
+      <pre class="code" id="query"></pre>
+    </section>
+  </div>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
