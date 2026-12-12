@@ -1,0 +1,143 @@
+{
+  "name": "keycards",
+  "version": 1,
+  "inputTypeMember": "of",
+  "rules": {
+    "header": "K0",
+    "version": "K1",
+    "record": "K2",
+    "member": "K3",
+    "target": "K3",
+    "form": "K4",
+    "emptyList": "K5",
+    "lists": "K6",
+    "blocks": "K7",
+    "shared": "K8",
+    "reachable": "K9",
+    "unknown": "K16"
+  },
+  "kinds": [
+    {
+      "name": "place",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [],
+      "keys": { "name": "n" }
+    },
+    {
+      "name": "access",
+      "identity": [],
+      "slots": [
+        { "role": "target", "arity": "one" },
+        { "role": "within", "arity": "set", "target": "access" }
+      ],
+      "keys": { "place": "p", "holder": "h", "within": "w" },
+      "forms": [
+        { "name": "place", "members": { "target": { "name": "place", "target": "place" } }, "parse": ["within", "target"] },
+        { "name": "holder", "members": { "target": { "name": "holder", "target": "holder" } }, "parse": ["within", "target"] }
+      ],
+      "defaultForm": "place"
+    },
+    {
+      "name": "replacement",
+      "identity": [],
+      "slots": [
+        { "role": "from", "arity": "one", "target": "access" },
+        { "role": "to", "arity": "one", "target": "access" }
+      ],
+      "keys": { "from": "f", "to": "t" }
+    },
+    {
+      "name": "grant",
+      "identity": [{ "name": "scope", "type": "string" }],
+      "slots": [
+        { "role": "opens", "arity": "ordered", "target": "access" },
+        { "role": "replacements", "arity": "set", "target": "replacement" }
+      ],
+      "keys": { "scope": "s", "opens": "o", "replacements": "r" }
+    },
+    {
+      "name": "holder",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [{ "role": "grants", "arity": "ordered", "target": "grant" }],
+      "keys": { "name": "n", "grants": "g" }
+    },
+    {
+      "name": "site",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [
+        { "role": "places", "arity": "set", "target": "place" },
+        { "role": "teams", "arity": "ordered", "target": "holder" },
+        { "role": "people", "arity": "ordered", "target": "holder" }
+      ],
+      "keys": { "name": "n", "places": "k", "teams": "t", "people": "p" }
+    }
+  ],
+  "blocks": [
+    { "kind": "place", "key": "k" },
+    { "kind": "access", "key": "a" },
+    { "kind": "replacement", "key": "r" },
+    { "kind": "grant", "key": "g" },
+    { "kind": "holder", "key": "h" },
+    { "kind": "site", "key": "s" }
+  ],
+  "declarations": {
+    "name": "declaration",
+    "key": "e",
+    "keys": { "name": "n", "subject": "s", "repeatable": "r", "shared": "h", "value": "v", "uses": "u" }
+  },
+  "chunks": {
+    "name": "chunk",
+    "key": "c",
+    "keys": { "name": "n", "declaration": "d", "value": "v" }
+  },
+  "overlays": {
+    "name": "overlay",
+    "key": "o",
+    "keys": { "name": "n", "scope": "s", "subjects": "u", "values": "v", "column": "c", "lengths": "l", "at": "a", "entries": "e", "declaration": "d" }
+  },
+  "roots": "site",
+  "nodeRules": [
+    { "rule": "K10", "check": "distinctBy", "kind": "holder", "slot": "grants", "field": "scope", "detail": "two grants of the holder have one scope" },
+    { "rule": "K11", "check": "functionalPairs", "kind": "grant", "slot": "replacements", "from": "from", "to": "to", "detail": "two replacements of the grant share a from, or a to is a from" },
+    { "rule": "K12", "check": "twoOfOne", "kind": "replacement", "from": "from", "to": "to", "via": "target", "detail": "from and to are not two accesses of one place or holder" }
+  ],
+  "cycles": {
+    "rule": "K13",
+    "through": [
+      { "kind": "access", "slot": "within" },
+      { "kind": "access", "slot": "target", "form": "holder" }
+    ]
+  },
+  "references": {
+    "rule": "K14",
+    "forward": [{ "kind": "access", "slot": "within", "within": "cycle" }]
+  },
+  "numbering": {
+    "rule": "K15",
+    "kind": "access",
+    "step": "within",
+    "roots": [
+      ["teams", "grants", "opens"],
+      ["teams", "grants", "replacements", "to"],
+      ["people", "grants", "opens"],
+      ["people", "grants", "replacements", "to"]
+    ]
+  },
+  "walks": {
+    "card": {
+      "from": "grant",
+      "roots": "opens",
+      "step": "within",
+      "rewrite": { "slot": "replacements", "from": "from", "to": "to" },
+      "cross": { "via": "target", "into": "holder", "enter": "grants", "match": "scope" }
+    }
+  },
+  "subjects": {},
+  "lifts": [],
+  "domain": {
+    "walk": "card",
+    "package": "place",
+    "dependencies": { "kind": "access", "slot": "target" }
+  },
+  "extensions": []
+}
