@@ -20,6 +20,8 @@ use crate::util::i_json::i_json_text;
 use crate::util::seeded::HashMap;
 use crate::work::{Done, Fail, error};
 
+pub type ValueCopies = HashMap<Id, Id>;
+
 // `text` as a value of `values`; `what` names it in a refusal.
 fn parse(values: &mut Pool, what: impl Fn() -> String, text: &str) -> Read<Id> {
     if let Err(problem) = i_json_text(text.as_bytes()) {
@@ -324,7 +326,8 @@ impl Held {
     }
 
     /// Like `set_value`, for values of another pool, such as a loaded
-    /// document's.
+    /// document's. `copies` maps values of `from` copied already, so it
+    /// lasts one change: a write drops what it interns.
     pub fn adopt(
         &mut self,
         store: &Store,
@@ -332,15 +335,26 @@ impl Held {
         path: &[i32],
         from: &Pool,
         values: &[Id],
+        copies: &mut ValueCopies,
     ) -> Read<()> {
         self.subject_of(store, overlay, path)?;
         let mut copied = values
             .iter()
-            .map(|&value| self.values.copy(from, value))
+            .map(|&value| self.copied(from, value, copies))
             .collect::<Done<Vec<Id>>>()?;
         copied.sort_unstable();
         copied.dedup();
         self.hold_all(overlay, path, &copied)
+    }
+
+    // Large values many subjects share are copied, and so hashed, once.
+    fn copied(&mut self, from: &Pool, value: Id, copies: &mut ValueCopies) -> Done<Id> {
+        if let Some(&copy) = copies.get(&value) {
+            return Ok(copy);
+        }
+        let copy = self.values.copy(from, value)?;
+        copies.insert(value, copy);
+        Ok(copy)
     }
 
     /// Runs `change` in a batch of its own, so a refusal keeps none of it; or,
@@ -619,7 +633,7 @@ impl Held {
             let Some(held) = from.overlays.get(overlay) else {
                 return Ok(());
             };
-            let mut copies: HashMap<Id, Id> = HashMap::default();
+            let mut copies = ValueCopies::default();
             let mut values = Vec::new();
             let mut path = Vec::with_capacity(held.width);
             for id in 0..held.len() as u32 {
@@ -633,15 +647,7 @@ impl Held {
                 this.subject_of(store, into, &path)?;
                 values.clear();
                 for value in held.values(id) {
-                    let copy = match copies.get(&value) {
-                        Some(&copy) => copy,
-                        None => {
-                            let copy = this.values.copy(&from.values, value)?;
-                            copies.insert(value, copy);
-                            copy
-                        }
-                    };
-                    values.push(copy);
+                    values.push(this.copied(&from.values, value, &mut copies)?);
                 }
                 this.hold_all(into, &path, &values)?;
             }
@@ -1038,20 +1044,44 @@ mod tests {
             .expect("a value");
         let overlay = held.overlay("definedAt").expect("an overlay");
         let values = held.values(overlay, &[p, w, m]).expect("values");
-        into.adopt(&store, overlay, &[p, w, m], held.pool(), &values)
-            .expect("values adopted");
+        into.adopt(
+            &store,
+            overlay,
+            &[p, w, m],
+            held.pool(),
+            &values,
+            &mut ValueCopies::default(),
+        )
+        .expect("values adopted");
         assert_eq!(
             into.document(&mut store).expect("a document"),
             held.document(&mut store).expect("a document")
         );
         let producer = into.overlay("producer").expect("an overlay");
-        assert!(refusal(into.adopt(&store, producer, &[p], held.pool(), &values)).contains("O3"));
+        assert!(
+            refusal(into.adopt(
+                &store,
+                producer,
+                &[p],
+                held.pool(),
+                &values,
+                &mut ValueCopies::default()
+            ))
+            .contains("O3")
+        );
         let [a, b] = [r#"{"file":"a"}"#, r#"{"file":"b"}"#].map(|text| {
             let index = held.value(text).expect("a value");
             held.pool().id(index).expect("an id")
         });
-        into.adopt(&store, overlay, &[p, w, m], held.pool(), &[b, a, b])
-            .expect("values adopted");
+        into.adopt(
+            &store,
+            overlay,
+            &[p, w, m],
+            held.pool(),
+            &[b, a, b],
+            &mut ValueCopies::default(),
+        )
+        .expect("values adopted");
         assert_eq!(
             texts(&into, into.values(overlay, &[p, w, m])),
             [r#"{"file":"a"}"#, r#"{"file":"b"}"#]
@@ -1060,7 +1090,17 @@ mod tests {
             let index = held.value(text).expect("a value");
             held.pool().id(index).expect("an id")
         });
-        assert!(refusal(into.adopt(&store, producer, &[p], held.pool(), &two)).contains("O3"));
+        assert!(
+            refusal(into.adopt(
+                &store,
+                producer,
+                &[p],
+                held.pool(),
+                &two,
+                &mut ValueCopies::default()
+            ))
+            .contains("O3")
+        );
         assert_eq!(into.size(producer), 0);
     }
 

@@ -5,7 +5,7 @@ use napi::bindgen_prelude::{AsyncTask, Int32Array, Int32ArraySlice};
 use napi::{Env, Task};
 use napi_derive::napi;
 
-use micrograph::{Fail, Held, Pieces, Refusal, ValueId, held_values};
+use micrograph::{Fail, Held, Pieces, Refusal, ValueCopies, ValueId, held_values};
 
 use crate::loaded::{self, NativeLoaded, nodes_at};
 use crate::overlay::{NativeRegistry, registries};
@@ -406,6 +406,7 @@ impl NativeHeld {
                 &path,
                 &bound.loaded.values,
                 &values,
+                &mut ValueCopies::default(),
             )?;
             Ok(true)
         })
@@ -429,13 +430,13 @@ impl NativeHeld {
             } = bound;
             let repeatable = loaded.overlay_at(loaded_overlay as usize)?.repeatable;
             let mut pulled = 0;
-            let mut nodes = Vec::new();
+            let (mut nodes, mut copies) = (Vec::new(), ValueCopies::default());
             held.atomically(|held| {
                 loaded.each_at(loaded_overlay as usize, &mut |pool, path, value| {
                     nodes_at(numbering, spec, path, &mut nodes)?;
                     if !held.holds(overlay as usize, &nodes) {
                         let values = held_values(repeatable, pool, &value);
-                        held.adopt(store, overlay as usize, &nodes, pool, values)?;
+                        held.adopt(store, overlay as usize, &nodes, pool, values, &mut copies)?;
                         pulled += 1;
                     }
                     Ok(())
@@ -480,7 +481,8 @@ impl NativeHeld {
                 ..
             } = bound;
             let repeatable = loaded.overlay_at(loaded_overlay as usize)?.repeatable;
-            let (mut read_nodes, mut path) = (Vec::new(), Vec::new());
+            let (mut read_nodes, mut path, mut copies) =
+                (Vec::new(), Vec::new(), ValueCopies::default());
             held.atomically(|held| {
                 loaded.each_at(loaded_overlay as usize, &mut |pool, positions, value| {
                     nodes_at(numbering, spec, positions, &mut read_nodes)?;
@@ -499,7 +501,14 @@ impl NativeHeld {
                         }
                     }
                     let values = held_values(repeatable, pool, &value);
-                    held.adopt(&store.store, into as usize, &path, pool, values)
+                    held.adopt(
+                        &store.store,
+                        into as usize,
+                        &path,
+                        pool,
+                        values,
+                        &mut copies,
+                    )
                 })
             })
         })
