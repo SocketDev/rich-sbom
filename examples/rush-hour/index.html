@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>μgraph rush hour</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <span class="brand"><span class="mark">μ</span><span>Rush Hour</span></span>
+  <span class="live" id="live"><span class="pulse"></span><span id="status">starting</span></span>
+  <span class="spacer"></span>
+  <span class="facts" id="facts"></span>
+</header>
+<main>
+  <section class="stage">
+    <canvas id="map" role="img" aria-label="A metro map with riders moving along their routes; closing a station reroutes them"></canvas>
+    <div class="tip" id="tip" hidden></div>
+    <div class="banner" id="banner" hidden></div>
+    <p class="hint">Click a station to close or reopen it: every rider is asked again, each through their own detours. Hover a station for what closing it cuts off; hover a rider for their route, dashed where a detour passes a platform they avoid. Line width is crowding.</p>
+  </section>
+  <aside class="side">
+    <section class="card big">
+      <div class="number" id="rate">–</div>
+      <div class="label">riders routed per second of engine time</div>
+      <div class="sub" id="moved">waiting</div>
+    </section>
+    <section class="card">
+      <h3>Last reroute <span>shortest, per destination</span></h3>
+      <dl class="stats" id="routeStats"></dl>
+    </section>
+    <section class="card">
+      <h3>Hover <span>dropped</span></h3>
+      <dl class="stats" id="cutStats"></dl>
+    </section>
+    <section class="card">
+      <h3>Controls</h3>
+      <div class="acts">
+        <button class="btn" id="auto" aria-pressed="true">Auto close</button>
+        <button class="btn" id="reopen">Reopen all</button>
+      </div>
+      <label class="field">Network <select id="network"></select></label>
+      <label class="field">Riders <select id="riders"></select></label>
+      <label class="field">Step budget per run <select id="budget"></select></label>
+      <dl class="stats" id="buildStats"></dl>
+    </section>
+    <section class="card">
+      <h3>Engine <span>whole metro</span></h3>
+      <dl class="stats" id="engine"></dl>
+    </section>
+  </aside>
+  <section class="card wide">
+    <h3>The queries <span>compiled once; each run passes a destination or a station as a param</span></h3>
+    <pre class="code" id="queries"></pre>
+  </section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

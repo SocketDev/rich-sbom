@@ -1,0 +1,99 @@
+{
+  "name": "rush-hour",
+  "version": 1,
+  "inputTypeMember": "of",
+  "rules": {
+    "header": "R0",
+    "version": "R1",
+    "record": "R2",
+    "member": "R3",
+    "target": "R3",
+    "form": "R4",
+    "emptyList": "R5",
+    "lists": "R6",
+    "blocks": "R7",
+    "shared": "R8",
+    "reachable": "R9",
+    "unknown": "R13"
+  },
+  "kinds": [
+    {
+      "name": "station",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [],
+      "keys": { "name": "n" }
+    },
+    {
+      "name": "stop",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [
+        { "role": "next", "arity": "set", "target": "stop" },
+        { "role": "station", "arity": "one", "target": "station" }
+      ],
+      "keys": { "name": "n", "next": "x", "station": "s" }
+    },
+    {
+      "name": "detour",
+      "identity": [],
+      "slots": [
+        { "role": "from", "arity": "one", "target": "stop" },
+        { "role": "to", "arity": "one", "target": "stop" }
+      ],
+      "keys": { "from": "f", "to": "t" }
+    },
+    {
+      "name": "rider",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [
+        { "role": "home", "arity": "one", "target": "stop" },
+        { "role": "work", "arity": "one", "target": "stop" },
+        { "role": "detours", "arity": "set", "target": "detour" }
+      ],
+      "keys": { "name": "n", "home": "h", "work": "w", "detours": "d" }
+    },
+    {
+      "name": "metro",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [
+        { "role": "stops", "arity": "set", "target": "stop", "required": true },
+        { "role": "riders", "arity": "set", "target": "rider" }
+      ],
+      "keys": { "name": "n", "stops": "s", "riders": "r" }
+    }
+  ],
+  "blocks": [
+    { "kind": "station", "key": "a" },
+    { "kind": "stop", "key": "s" },
+    { "kind": "detour", "key": "d" },
+    { "kind": "rider", "key": "r" },
+    { "kind": "metro", "key": "m" }
+  ],
+  "declarations": {
+    "name": "declaration",
+    "key": "e",
+    "keys": { "name": "n", "subject": "s", "repeatable": "r", "shared": "h", "value": "v", "uses": "u" }
+  },
+  "chunks": {
+    "name": "chunk",
+    "key": "c",
+    "keys": { "name": "n", "declaration": "d", "value": "v" }
+  },
+  "overlays": {
+    "name": "overlay",
+    "key": "o",
+    "keys": { "name": "n", "scope": "s", "subjects": "u", "values": "v", "column": "c", "lengths": "l", "at": "a", "entries": "e", "declaration": "d" }
+  },
+  "roots": "metro",
+  "nodeRules": [
+    { "rule": "R10", "check": "functionalPairs", "kind": "rider", "slot": "detours", "from": "from", "to": "to", "detail": "two detours of the rider share a from, or a to is a from" }
+  ],
+  "cycles": { "rule": "R11", "through": [{ "kind": "stop", "slot": "next" }] },
+  "references": { "rule": "R12", "forward": [{ "kind": "stop", "slot": "next", "within": "cycle" }] },
+  "walks": {
+    "ride": { "from": "rider", "roots": "home", "step": "next", "rewrite": { "slot": "detours", "from": "from", "to": "to" } }
+  },
+  "subjects": {},
+  "lifts": [],
+  "domain": { "walk": "ride", "package": "station", "dependencies": { "kind": "stop", "slot": "station" } },
+  "extensions": []
+}
