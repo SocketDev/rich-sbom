@@ -27,3 +27,4 @@ Each directory in the table shows one idea of MicroSBOM:
 - [lightning](lightning): a burst of path queries per strike, drawn as bolts. `pnpm run build:native && pnpm run build && node examples/lightning/server.ts`
 - [blackout](blackout): a city whose lights go out where only a tripped substation feeds them. `pnpm run build:native && pnpm run build && node examples/blackout/server.ts`
 - [rush-hour](rush-hour): commuters rerouted through their own detours when a station closes. `pnpm run build:native && pnpm run build && node examples/rush-hour/server.ts`
+- [keycards](keycards): who may do what in each room, through teams whose routes narrow scopes, with a spec of its own. `pnpm run build:native && pnpm run build && node examples/keycards/server.ts`

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>μgraph keycards</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <span class="brand"><span class="mark">μ</span><span>Keycards</span></span>
+    <span class="live" id="live"><span class="pulse"></span><span id="status">starting</span></span>
+    <div class="seg" id="site" role="group" aria-label="Site">
+      <button data-site="building" aria-pressed="true">Building</button>
+      <button data-site="campus" aria-pressed="false">Campus</button>
+    </div>
+    <div class="seg" id="cross" role="group" aria-label="Crossing rule">
+      <button data-cross="matching" aria-pressed="true" title="A route through a team keeps only the scope it was granted in">Routes narrow scopes</button>
+      <button data-cross="all" aria-pressed="false" title="A route through a team takes every scope the team holds">Routes carry all</button>
+    </div>
+  </div>
+</header>
+<main>
+  <section class="readout" id="readout" aria-label="Live readout"></section>
+  <div class="stage">
+    <aside class="panel">
+      <h3>People <span id="peopleCount"></span></h3>
+      <input class="find" id="find" type="search" placeholder="Find a person" aria-label="Find a person">
+      <ul class="people" id="people"></ul>
+    </aside>
+    <section class="panel">
+      <canvas id="plan" role="img" aria-label="Floor plan: zones as frames, rooms tinted by what the chosen person may do there"></canvas>
+      <div class="legend" id="legend"></div>
+      <p class="hint">Hover a person to tint every room by what their card does there; hover a room to see who may do what in it, and the routes that gave it. Click to pin.</p>
+    </section>
+    <aside class="panel who" id="who"><h4>Hover a person or a room</h4></aside>
+  </div>
+  <section class="panel">
+    <h3>The queries <span>compiled once per crossing rule; each run passes a person or a room as a param</span></h3>
+    <pre class="code" id="query"></pre>
+  </section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
