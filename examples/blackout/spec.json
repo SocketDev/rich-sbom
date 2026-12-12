@@ -1,0 +1,99 @@
+{
+  "name": "blackout",
+  "version": 1,
+  "inputTypeMember": "of",
+  "rules": {
+    "header": "B0",
+    "version": "B1",
+    "record": "B2",
+    "member": "B3",
+    "target": "B3",
+    "form": "B4",
+    "emptyList": "B5",
+    "lists": "B6",
+    "blocks": "B7",
+    "shared": "B8",
+    "reachable": "B9",
+    "unknown": "B14"
+  },
+  "kinds": [
+    {
+      "name": "station",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [],
+      "keys": { "name": "n" }
+    },
+    {
+      "name": "point",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [
+        { "role": "feeds", "arity": "set", "target": "point" },
+        { "role": "station", "arity": "optional", "target": "station" }
+      ],
+      "keys": { "name": "n", "feeds": "f", "station": "s" }
+    },
+    {
+      "name": "tie",
+      "identity": [],
+      "slots": [
+        { "role": "from", "arity": "one", "target": "point" },
+        { "role": "to", "arity": "one", "target": "point" }
+      ],
+      "keys": { "from": "f", "to": "t" }
+    },
+    {
+      "name": "plant",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [
+        { "role": "out", "arity": "set", "target": "point" },
+        { "role": "ties", "arity": "set", "target": "tie" }
+      ],
+      "keys": { "name": "n", "out": "o", "ties": "t" }
+    },
+    {
+      "name": "grid",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [
+        { "role": "plants", "arity": "set", "target": "plant", "required": true },
+        { "role": "ties", "arity": "set", "target": "tie" }
+      ],
+      "keys": { "name": "n", "plants": "l", "ties": "t" }
+    }
+  ],
+  "blocks": [
+    { "kind": "station", "key": "s" },
+    { "kind": "point", "key": "p" },
+    { "kind": "tie", "key": "t" },
+    { "kind": "plant", "key": "l" },
+    { "kind": "grid", "key": "g" }
+  ],
+  "declarations": {
+    "name": "declaration",
+    "key": "e",
+    "keys": { "name": "n", "subject": "s", "repeatable": "r", "shared": "h", "value": "v", "uses": "u" }
+  },
+  "chunks": {
+    "name": "chunk",
+    "key": "c",
+    "keys": { "name": "n", "declaration": "d", "value": "v" }
+  },
+  "overlays": {
+    "name": "overlay",
+    "key": "o",
+    "keys": { "name": "n", "scope": "s", "subjects": "u", "values": "v", "column": "c", "lengths": "l", "at": "a", "entries": "e", "declaration": "d" }
+  },
+  "roots": "grid",
+  "nodeRules": [
+    { "rule": "B10", "check": "nonEmpty", "kind": "plant", "slot": "out", "detail": "the plant feeds nothing" },
+    { "rule": "B11", "check": "functionalPairs", "kind": "plant", "slot": "ties", "from": "from", "to": "to", "detail": "two ties of the plant share a from, or a to is a from" }
+  ],
+  "cycles": { "rule": "B12", "through": [] },
+  "references": { "rule": "B13", "forward": [] },
+  "walks": {
+    "power": { "from": "plant", "roots": "out", "step": "feeds", "rewrite": { "slot": "ties", "from": "from", "to": "to" } }
+  },
+  "subjects": {},
+  "lifts": [],
+  "domain": { "walk": "power", "package": "station", "dependencies": { "kind": "point", "slot": "station" } },
+  "extensions": []
+}

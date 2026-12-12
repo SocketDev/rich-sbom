@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>μgraph blackout</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <span class="brand"><span class="mark">μ</span><span>Blackout</span></span>
+  <span class="live" id="live"><span class="pulse"></span><span id="status">starting</span></span>
+  <span class="spacer"></span>
+  <span class="facts" id="facts"></span>
+</header>
+<main>
+  <section class="stage">
+    <canvas id="map" role="img" aria-label="A night-time city whose lights go dark where only a tripped substation feeds them"></canvas>
+    <div class="tip" id="tip" hidden></div>
+    <div class="banner" id="banner" hidden></div>
+    <p class="hint">Click a substation to trip it; shift-click to trip several together. Hover a home for its feed routes. Click a dashed tie to close it, and the city reads it as a replacement.</p>
+  </section>
+  <aside class="side">
+    <section class="card big">
+      <div class="number" id="dark">–</div>
+      <div class="label">homes dark</div>
+      <div class="sub" id="tripped">nothing tripped</div>
+    </section>
+    <section class="card">
+      <h3>Trip <span>dropped</span></h3>
+      <dl class="stats" id="tripStats"></dl>
+    </section>
+    <section class="card">
+      <h3>Hover <span>count, shortest</span></h3>
+      <dl class="stats" id="homeStats"></dl>
+      <ul class="feeds" id="feeds"></ul>
+    </section>
+    <section class="card">
+      <h3>Controls</h3>
+      <div class="acts">
+        <button class="btn" id="auto" aria-pressed="true">Auto trip</button>
+        <button class="btn" id="clear">Relight</button>
+      </div>
+      <label class="field">Step budget
+        <select id="budget"></select>
+      </label>
+      <dl class="stats" id="tieStats"></dl>
+    </section>
+    <section class="card">
+      <h3>Engine <span>whole city</span></h3>
+      <dl class="stats" id="engine"></dl>
+    </section>
+  </aside>
+  <section class="card wide">
+    <h3>The queries <span>compiled once; each run passes names as params</span></h3>
+    <pre class="code" id="queries"></pre>
+  </section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
