@@ -78,7 +78,7 @@ function reordered(value: unknown): unknown {
 async function modules(): Promise<MicroSBOMMacrograph> {
   const built = await workspaceModules()
   return microSBOMMacrograph(
-    await MicroSBOMOverlays.load(await built.document(), identity, GENERATED_REGISTRY),
+    await MicroSBOMOverlays.load(JSON.stringify(await built.document()), identity, GENERATED_REGISTRY),
   )
 }
 

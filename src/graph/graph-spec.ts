@@ -721,20 +721,6 @@ export function isGraphUnion(type: GraphValueType): boolean {
   return type.type === 'union' || (type.type === 'ref' && isGraphUnion(type.value))
 }
 
-type GraphUnionType = Extract<GraphValueType, { type: 'union' }>
-
-const alternativeChecks = new WeakMap<GraphUnionType, ((value: unknown) => boolean)[]>()
-
-/** The first of a union's alternatives that accepts `value` (§8 Union), or -1. */
-export function graphAlternativeOf(union: GraphUnionType, value: unknown): number {
-  let checks = alternativeChecks.get(union)
-  if (!checks) {
-    checks = [...union.alternatives.values()].map(graphValueCheck)
-    alternativeChecks.set(union, checks)
-  }
-  return checks.findIndex(check => check(value))
-}
-
 // Chunk names (§8) start with their owner's name and a `/`.
 function refuseSlash(name: string, where: string): void {
   if (name.includes('/')) {

@@ -283,7 +283,7 @@ describe('validateMicroSBOM', () => {
         { rule: 'W0', detail: 'the document is no JSON object' },
       ])
       await expect(
-        MicroSBOMOverlays.load(parsed, (id: string) => id, MICRO_SBOM_OVERLAYS),
+        MicroSBOMOverlays.load(JSON.stringify(parsed), (id: string) => id, MICRO_SBOM_OVERLAYS),
       ).rejects.toMatchObject({ rule: 'W0' })
     }
   })

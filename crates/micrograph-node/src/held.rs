@@ -5,9 +5,9 @@ use napi::bindgen_prelude::{AsyncTask, Int32Array, Int32ArraySlice};
 use napi::{Env, Task};
 use napi_derive::napi;
 
-use micrograph::{Fail, Held, Pieces, Refusal, ValueCopies, ValueId, held_values};
+use micrograph::{Fail, Held, Pieces, Refusal, ValueCopies, held_values};
 
-use crate::loaded::{self, NativeLoaded, nodes_at};
+use crate::loaded::{self, NativeLoaded, NativeUnder, listed, listed_all, nodes_at};
 use crate::overlay::{NativeRegistry, registries};
 use crate::store::{NativeNumbering, NativeStore, Shared, unbroken};
 use crate::{failed, invalid, locked, overlay_refused, thrown};
@@ -62,9 +62,13 @@ fn change_bound<T>(
     }
 }
 
-// A read of the values, whose panic leaves them as they were.
 fn reading<T>(held: &NativeHeld, read: impl FnOnce(&mut Held) -> T) -> napi::Result<T> {
-    let mut bound = locked(&held.bound);
+    read_values(&held.bound, read)
+}
+
+// A read of the values, whose panic leaves them as they were.
+fn read_values<T>(bound: &Mutex<Bound>, read: impl FnOnce(&mut Held) -> T) -> napi::Result<T> {
+    let mut bound = locked(bound);
     unbroken_values(&bound)?;
     panic::catch_unwind(AssertUnwindSafe(|| read(&mut bound.held)))
         .map_err(|cause| failed("overlay values", cause))
@@ -137,27 +141,9 @@ fn with_loaded<T>(
 pub(crate) struct HeldValues(Arc<Mutex<Bound>>);
 
 impl HeldValues {
-    /// `read` on the values; a panic in it leaves them as they were.
     pub(crate) fn reading<T>(&self, read: impl FnOnce(&Held) -> T) -> napi::Result<T> {
-        let bound = locked(&self.0);
-        unbroken_values(&bound)?;
-        panic::catch_unwind(AssertUnwindSafe(|| read(&bound.held)))
-            .map_err(|cause| failed("overlay values", cause))
+        read_values(&self.0, |held| read(held))
     }
-}
-
-fn json(held: &Held, values: Vec<ValueId>) -> Vec<serde_json::Value> {
-    values
-        .into_iter()
-        .map(|value| held.pool().json(value))
-        .collect()
-}
-
-/// Subjects of an overlay under a scope: each one's last node, and its values.
-#[napi(object, object_from_js = false)]
-pub struct NativeHeldUnder {
-    pub nodes: Int32Array,
-    pub values: Vec<Vec<serde_json::Value>>,
 }
 
 /// An overlay's values, each with its subject's positions in a numbering.
@@ -284,35 +270,30 @@ impl NativeHeld {
         reading(self, |held| held.holds(overlay as usize, &path))
     }
 
-    /// The values of `overlay` the subject `path` holds, a repeatable
-    /// overlay's in the order of their canonical JSON; none for no value.
-    #[napi(catch_unwind, ts_return_type = "unknown[] | null")]
-    pub fn values(
-        &self,
-        overlay: u32,
-        path: Int32ArraySlice<'_>,
-    ) -> napi::Result<Option<Vec<serde_json::Value>>> {
+    /// The values of `overlay` the subject `path` holds as a JSON array, a
+    /// repeatable overlay's in the order of their canonical JSON; none for
+    /// no value.
+    #[napi(catch_unwind)]
+    pub fn values(&self, overlay: u32, path: Int32ArraySlice<'_>) -> napi::Result<Option<String>> {
         reading(self, |held| {
             let values = held.values(overlay as usize, &path)?;
-            Some(json(held, values))
+            let mut text = String::new();
+            listed(held.pool(), &values, &mut text);
+            Some(text)
         })
     }
 
     /// The subjects of `overlay` under the scope `prefix`, in the order they were first set.
     #[napi(catch_unwind)]
-    pub fn under(
-        &self,
-        overlay: u32,
-        prefix: Int32ArraySlice<'_>,
-    ) -> napi::Result<NativeHeldUnder> {
+    pub fn under(&self, overlay: u32, prefix: Int32ArraySlice<'_>) -> napi::Result<NativeUnder> {
         reading(self, |held| {
             let found = held.under(overlay as usize, &prefix);
             let nodes = found.iter().map(|(node, _)| *node).collect();
-            let values = found
-                .into_iter()
-                .map(|(_, values)| json(held, values))
-                .collect();
-            NativeHeldUnder {
+            let values = listed_all(
+                held.pool(),
+                found.iter().map(|(_, values)| values.as_slice()),
+            );
+            NativeUnder {
                 nodes: Int32Array::new(nodes),
                 values,
             }

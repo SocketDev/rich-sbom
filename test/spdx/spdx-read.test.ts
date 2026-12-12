@@ -202,7 +202,7 @@ describe('addSPDX', () => {
 
   it('leaves the store and overlays as they were when a loaded store refuses a cycle', async () => {
     const { overlays: first } = await read(SPDX_ROOT_ONLY)
-    const overlays = await MicroSBOMOverlays.load(await first.document(), (id: string) => id, REGISTRY)
+    const overlays = await MicroSBOMOverlays.load(JSON.stringify(await first.document()), (id: string) => id, REGISTRY)
     const before = JSON.stringify(await overlays.document())
     const size = overlays.store.size
     await expect(addSPDX(overlays, SPDX_FULL)).rejects.toThrow('A loaded store takes no cycles')

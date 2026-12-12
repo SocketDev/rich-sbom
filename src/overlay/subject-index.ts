@@ -1,4 +1,3 @@
-import { lastAtMost } from '../util/arrays.js'
 import { MICRO_SBOM_SPEC, isMicroSBOMKind } from '../format/document.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 import { GraphBudgetError } from '../graph/graph-errors.js'
@@ -153,12 +152,6 @@ type Reach = Extract<GraphSubjectLevel, { type: 'reach' }>
 
 const NONE: ReadonlyMap<number, number> = new Map()
 
-// Counts past this cannot be told apart, so they compare as Infinity.
-function sum(x: number, y: number): number {
-  const total = x + y
-  return total > Number.MAX_SAFE_INTEGER ? Infinity : total
-}
-
 function subjectOf(spec: GraphSpec, kind: string): GraphSubject {
   const subject = spec.subjects.get(kind)
   if (!subject) {
@@ -242,7 +235,6 @@ export class GraphSubjectIndex {
   >()
   private readonly walks = new Map<string, Map<number, List>>()
   private readonly unions = new Map<string, List>()
-  private readonly sums = new Map<string, Map<number, Float64Array>[]>()
   private readonly indices = new WeakMap<List, Map<number, number>>()
   // Lookups in walk order ask for one list's index in turn.
   private lastList: List | undefined
@@ -259,27 +251,6 @@ export class GraphSubjectIndex {
 
   private levels(kind: string): readonly GraphSubjectLevel[] {
     return subjectOf(this.spec, kind).levels
-  }
-
-  /**
-   * How many subjects `scope` covers, or undefined when no subject path
-   * starts with it.
-   */
-  async count(
-    kind: string,
-    scope: readonly number[],
-  ): Promise<number | undefined> {
-    const depth = this.levels(kind).length
-    if (scope.length > depth) {
-      return undefined
-    }
-    for (let level = 0; level < scope.length; level++) {
-      const list = await this.list(kind, level, scope)
-      if (!this.indexIn(list).has(scope[level] ?? -1)) {
-        return undefined
-      }
-    }
-    return this.total(kind, scope.length, scope)
   }
 
   /** `path` is reused: it is valid during its visit only. */
@@ -309,65 +280,6 @@ export class GraphSubjectIndex {
     return count
   }
 
-  /**
-   * The position, among the subjects under `scope`, of the first subject
-   * under `path`, which starts with `scope`; -1 for none. `scope` must be
-   * counted.
-   */
-  offset(
-    kind: string,
-    scope: readonly number[],
-    path: readonly number[],
-  ): number {
-    const depth = this.levels(kind).length
-    let offset = 0
-    for (let level = scope.length; level < path.length; level++) {
-      const at = this.indexIn(this.listed(kind, level, path)).get(
-        path[level] ?? -1,
-      )
-      if (at === undefined) {
-        return -1
-      }
-      offset +=
-        level + 1 === depth ? at : (this.summed(kind, level, path)[at] ?? 0)
-    }
-    return offset
-  }
-
-  /** The path of the subject at `position` under a counted `scope`. */
-  pathAt(
-    kind: string,
-    scope: readonly number[],
-    position: number,
-  ): number[] {
-    const depth = this.levels(kind).length
-    const path = [...scope]
-    let left = position
-    for (let level = scope.length; level < depth; level++) {
-      const list = this.listed(kind, level, path)
-      let at = left
-      if (level + 1 < depth) {
-        const sums = this.summed(kind, level, path)
-        at = lastAtMost(sums, left)
-        left -= sums[at] ?? 0
-      }
-      const node = list[at]
-      if (node === undefined) {
-        throw new Error(`No ${kind} at ${position} under [${scope.join()}]`)
-      }
-      path.push(node)
-    }
-    return path
-  }
-
-  /** Where each of a counted `path`'s positions falls among its siblings. */
-  ranks(kind: string, path: readonly number[]): number[] {
-    return path.map(
-      (node, level) =>
-        this.indexIn(this.listed(kind, level, path)).get(node) ?? -1,
-    )
-  }
-
   /** The last positions of the subjects whose path is `prefix` and one more. */
   children(kind: string, prefix: readonly number[]): List {
     return this.listed(kind, prefix.length, prefix)
@@ -383,81 +295,6 @@ export class GraphSubjectIndex {
     prefix: readonly number[],
   ): ReadonlyMap<number, number> {
     return this.indexIn(this.children(kind, prefix))
-  }
-
-  private async total(
-    kind: string,
-    level: number,
-    prefix: readonly number[],
-  ): Promise<number> {
-    const depth = this.levels(kind).length
-    if (level === depth) {
-      return 1
-    }
-    if (level + 1 === depth) {
-      return (await this.list(kind, level, prefix)).length
-    }
-    const sums = await this.sumsOf(kind, level, prefix)
-    return sums[sums.length - 1] ?? 0
-  }
-
-  // Under a prefix, the subjects before each child; keyed by the prefix's
-  // last position, which alone fixes them.
-  private async sumsOf(
-    kind: string,
-    level: number,
-    prefix: readonly number[],
-  ): Promise<Float64Array> {
-    const memo = this.sumsMemo(kind, level)
-    const key = prefix[level - 1] ?? -1
-    const known = memo.get(key)
-    if (known) {
-      return known
-    }
-    const list = await this.list(kind, level, prefix)
-    const sums = new Float64Array(list.length + 1)
-    const below = prefix.slice(0, level)
-    for (const [at, node] of list.entries()) {
-      if (shouldYieldEventLoop()) {
-        await yieldEventLoop()
-      }
-      below[level] = node
-      sums[at + 1] = sum(
-        sums[at] ?? 0,
-        await this.total(kind, level + 1, below),
-      )
-    }
-    memo.set(key, sums)
-    return sums
-  }
-
-  private summed(
-    kind: string,
-    level: number,
-    prefix: readonly number[],
-  ): Float64Array {
-    const sums = this.sumsMemo(kind, level).get(prefix[level - 1] ?? -1)
-    if (!sums) {
-      throw new Error(`[${prefix.slice(0, level).join()}] is not counted`)
-    }
-    return sums
-  }
-
-  private sumsMemo(
-    kind: string,
-    level: number,
-  ): Map<number, Float64Array> {
-    let byLevel = this.sums.get(kind)
-    if (!byLevel) {
-      byLevel = []
-      this.sums.set(kind, byLevel)
-    }
-    let memo = byLevel[level]
-    if (!memo) {
-      memo = new Map()
-      byLevel[level] = memo
-    }
-    return memo
   }
 
   private indexIn(list: List): Map<number, number> {

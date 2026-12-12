@@ -9,7 +9,7 @@ import { GraphQueryEngine, Q } from '../../src/query/graph-query.js'
 import { MicroSBOMStore } from '../../src/store/store.js'
 import { listedResult } from '../helpers/test-query.js'
 import { CORPUS_REGISTRIES, compactDocument, corpusFiles, readCorpus } from '../helpers/test-corpus.js'
-import { identity, newStore } from '../helpers/test-utils.js'
+import { collected, identity, newStore } from '../helpers/test-utils.js'
 import { isObject } from '../../src/format/document.js'
 
 import type { GraphOverlayView } from '../../src/query/graph-query.js'
@@ -48,7 +48,7 @@ async function storeOf(text: string): Promise<MicroSBOMStore<string>> {
 
 async function bothOf(name: string) {
   const text = textOf(name)
-  const read = await MicroSBOMOverlays.load(JSON.parse(text), identity, registry)
+  const read = await MicroSBOMOverlays.load(text, identity, registry)
   const loaded = await loadedOn(read.store, text)
   return { read, loaded }
 }
@@ -75,15 +75,17 @@ describe('NativeLoaded', () => {
       expect(read.subjectOf(key), key).toBe(subject)
       const width = MICRO_SBOM_SPEC.subjects.get(subject)?.levels.length ?? 0
       const paths = split(await loaded.paths(at), width)
-      expect(paths, key).toEqual([...read.subjects(key)])
+      expect(paths, key).toEqual(await collected(read.subjects(key)))
       expect(loaded.size(at), key).toBe(read.size(key))
       for (const path of paths) {
-        expect(loaded.values(at, Int32Array.from(path)), key).toEqual(read.valuesOf(key, path))
+        const text = loaded.values(at, Int32Array.from(path))
+        expect(text === null ? [] : JSON.parse(text), key).toEqual(read.valuesOf(key, path))
       }
       const prefixes = new Map(paths.map(path => [path.slice(0, -1).join(), path.slice(0, -1)]))
       for (const prefix of prefixes.values()) {
         const under = loaded.under(at, Int32Array.from(prefix))
-        const found = [...under.nodes].map((node, k) => [node, under.values[k]])
+        const values: unknown = JSON.parse(under.values)
+        const found = [...under.nodes].map((node, k) => [node, Array.isArray(values) ? values[k] : undefined])
         expect(found, key).toEqual([...(await read.under(key, prefix))])
       }
       expect(repeatable, key).toBe(read.overlaySpec(key).repeatable === true)

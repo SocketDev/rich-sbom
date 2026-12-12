@@ -52,8 +52,8 @@ export async function build() {
     MICRO_SBOM_OVERLAYS,
     idOf,
     [
-      await MicroSBOMOverlays.load(one, idOf, MICRO_SBOM_OVERLAYS),
-      await MicroSBOMOverlays.load(two, idOf, MICRO_SBOM_OVERLAYS),
+      await MicroSBOMOverlays.load(JSON.stringify(one), idOf, MICRO_SBOM_OVERLAYS),
+      await MicroSBOMOverlays.load(JSON.stringify(two), idOf, MICRO_SBOM_OVERLAYS),
     ],
   )
 }

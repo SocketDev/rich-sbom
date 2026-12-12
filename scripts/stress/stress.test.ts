@@ -111,7 +111,7 @@ describe('query budgets on a generated graph', () => {
   const cold = new Map<string, StressRun>()
 
   beforeAll(async () => {
-    const overlays = await MicroSBOMOverlays.load(doc, (id: string) => id, STRESS_REGISTRY)
+    const overlays = await MicroSBOMOverlays.load(text, (id: string) => id, STRESS_REGISTRY)
     const bytes = new TextEncoder().encode(text)
     const fresh = () => microSBOMQueryEngine(bytes, overlays, { unresolvedOverlays: SOCKET_UNRESOLVED_OVERLAYS })
     const engine = fresh()

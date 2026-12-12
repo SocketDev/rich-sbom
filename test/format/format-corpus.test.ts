@@ -239,7 +239,7 @@ describe('the format corpus: micrograph and macrograph', () => {
     const registry = registryOf(each)
     const micrograph = compactDocument(readCorpus(`format/micrographs/${text(each, 'micrograph')}.json`))
     const macrograph = readCorpus(`format/macrographs/${text(each, 'macrograph')}.json`)
-    const loaded = await MicroSBOMOverlays.load(JSON.parse(micrograph), identity, registry)
+    const loaded = await MicroSBOMOverlays.load(micrograph, identity, registry)
     expect(await exportedText(loaded, { encoding: 'micrograph' })).toBe(micrograph)
     expect(await exportedText(loaded, { encoding: 'macrograph' })).toBe(macrograph)
     const imported = await importMicroSBOM(macrograph, identity, registry)
@@ -257,8 +257,7 @@ describe('the corpus hosts', () => {
     expect(stating).not.toEqual([])
   })
   it.each(stating)('serve what %s’s own overlay records state', async (name, host) => {
-    const doc: unknown = JSON.parse(readCorpus(`documents/${name}.json`))
-    const loaded = await MicroSBOMOverlays.load(doc, identity, registry)
+    const loaded = await MicroSBOMOverlays.load(readCorpus(`documents/${name}.json`), identity, registry)
     const stated = (values: readonly (readonly [readonly number[], string])[]) =>
       values.map(pair => JSON.stringify(pair)).sort()
     for (const overlay of Object.keys(registry)) {

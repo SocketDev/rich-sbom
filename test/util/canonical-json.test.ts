@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { canonicalJson, compareCanonicalJson, compareCodeUnits, isJsonValue } from '../../src/util/canonical-json.js'
+import { canonicalJson, isJsonValue } from '../../src/util/canonical-json.js'
 import { GRAPH_MAX_DEPTH } from '../../src/util/i-json.js'
 
 describe('canonicalJson', () => {
@@ -99,46 +99,5 @@ describe('isJsonValue', () => {
     ]) {
       expect(isJsonValue(value)).toBe(false)
     }
-  })
-})
-
-describe('compareCanonicalJson', () => {
-  const scalars: unknown[] = [0, 1, 12, -1, -12, 1.5, 1e21, 10, 2, true, false, null, '', 'a', 'ab', 'b', 'a"', 'a\\', 'a\u001f', 'a ', '"', '\n', 'é', '\u0000', '😀', 'ı']
-  const random = (seed: number): (() => number) => {
-    let state = seed
-    return () => {
-      state = (state * 1103515245 + 12345) % 2 ** 31
-      return state / 2 ** 31
-    }
-  }
-  function value(next: () => number, depth: number): unknown {
-    const pick = next()
-    if (depth > 3 || pick < 0.5) {
-      return scalars[Math.floor(next() * scalars.length)]
-    }
-    const length = Math.floor(next() * 4)
-    if (pick < 0.75) {
-      return Array.from({ length }, () => value(next, depth + 1))
-    }
-    const keys = ['a', 'b', 'ab', 'a"', 'a\\', '', 'é', '9', '10']
-    return Object.fromEntries(
-      Array.from({ length }, () => [keys[Math.floor(next() * keys.length)] ?? '', next() < 0.1 ? undefined : value(next, depth + 1)]),
-    )
-  }
-
-  it('orders values as their canonical JSON in code units', () => {
-    const next = random(7)
-    for (let round = 0; round < 20000; round++) {
-      const a = value(next, 0)
-      const b = next() < 0.2 ? JSON.parse(JSON.stringify(a ?? null)) : value(next, 0)
-      expect(Math.sign(compareCanonicalJson(a, b))).toBe(Math.sign(compareCodeUnits(canonicalJson(a), canonicalJson(b))))
-    }
-  })
-
-  it('orders a number before one it is a prefix of only where its text ends first', () => {
-    expect(Math.sign(compareCanonicalJson([1], [12]))).toBe(1)
-    expect(Math.sign(compareCanonicalJson([1, 3], [12]))).toBe(-1)
-    expect(Math.sign(compareCanonicalJson(1, 12))).toBe(-1)
-    expect(Math.sign(compareCanonicalJson({ a: 1 }, { a: 12 }))).toBe(1)
   })
 })

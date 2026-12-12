@@ -16,8 +16,9 @@ import type { GraphCrossingEntry, GraphStateAttribution, NodesExpr } from '../..
 const PACKAGE = Q.nodes('package', 'id', FAILUREACCESS)
 
 async function example() {
-  const doc = JSON.parse(exampleText('micro-sbom.md'))
-  const overlays = await MicroSBOMOverlays.load(doc, identity, MICRO_SBOM_OVERLAYS)
+  const text = exampleText('micro-sbom.md')
+  const doc = JSON.parse(text)
+  const overlays = await MicroSBOMOverlays.load(text, identity, MICRO_SBOM_OVERLAYS)
   return queryEngine(MICRO_SBOM_SPEC, doc, { overlays })
 }
 

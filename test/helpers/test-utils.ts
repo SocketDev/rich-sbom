@@ -3,6 +3,7 @@ import { MicroSBOMStore } from '../../src/store/store.js'
 import { documentOf } from './test-record-list.js'
 
 import type { MicroSBOM } from '../../src/format/document.js'
+import type { GraphOverlayStore, GraphOverlays } from '../../src/overlay/overlay.js'
 import type { GraphQueryFailure, GraphQueryResult, GraphQueryValue } from '../../src/query/graph-query.js'
 import type { MicroSBOMBatch, MicroSBOMNodeInput } from '../../src/store/store.js'
 
@@ -533,4 +534,29 @@ export function randomModules(seed: number, scale = 1): unknown[] {
   const workspace = doc.push({ type: 'workspace', root: all[0], members: all }) - 1
   doc.push({ type: 'producer', tool: 't', workspaces: [workspace] })
   return doc
+}
+
+export async function collected<T>(items: AsyncIterable<T>): Promise<T[]> {
+  const found: T[] = []
+  for await (const item of items) {
+    found.push(item)
+  }
+  return found
+}
+
+/** Each subject of the overlay `key`, with its positions in the document read. */
+export async function subjectPositions<Values>(
+  overlays: GraphOverlays<GraphOverlayStore, Values>,
+  key: string,
+): Promise<[path: number[], positions: number[]][]> {
+  const numbering = await overlays.store.documentNumbering()
+  const found: [number[], number[]][] = []
+  for await (const path of overlays.subjects(key)) {
+    const positions: number[] = []
+    if (!numbering.positionsOf(path, positions)) {
+      throw new Error(`Overlay ${key} has a subject the document does not number`)
+    }
+    found.push([path, positions])
+  }
+  return found
 }

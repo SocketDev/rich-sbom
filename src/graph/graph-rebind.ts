@@ -91,7 +91,7 @@ export async function rebindGraphOverlays<
   }
   const ambiguous = (await plan.readTrees()) + plan.shared
   for (const { name, into, subject } of named) {
-    for (const path of from.subjects(name)) {
+    for await (const path of from.subjects(name)) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
       }

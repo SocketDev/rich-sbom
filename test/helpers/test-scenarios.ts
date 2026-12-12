@@ -5,7 +5,6 @@ import {
   MicroSBOMOverlays,
   composeMicroSBOMOverlays,
 } from '../../src/overlay/overlay.js'
-import { readGraphOverlayForm } from '../../src/overlay/overlay-forms.js'
 import {
   MicroSBOMRecordError,
   MicroSBOMStore,
@@ -479,9 +478,9 @@ function numberAt(input: unknown, key: string): number | undefined {
 async function composed(input: unknown, dropUnknown: boolean) {
   const listed = isObject(input) ? input['docs'] : undefined
   const docs = Array.isArray(listed)
-    ? listed.map(documentOf)
+    ? listed.map(textOf)
     : Array.from({ length: numberAt(input, 'times') ?? 2 }, () =>
-        documentOf(input),
+        textOf(input),
       )
   const parts: MicroSBOMOverlays<string, HostValues>[] = []
   for (const doc of docs) {
@@ -828,7 +827,7 @@ export const SCENARIOS = {
   },
   async loadOverlays(input: unknown) {
     const overlays = await MicroSBOMOverlays.load(
-      documentOf(input),
+      textOf(input),
       identity,
       HOST,
       { treeBudget: numberAt(input, 'treeBudget') ?? Infinity },
@@ -846,19 +845,6 @@ export const SCENARIOS = {
   },
   async canonical(input: unknown) {
     return { chars: canonicalJson(documentOf(input)).length }
-  },
-  async readForm(input: unknown) {
-    const form = isObject(input) ? input['form'] : undefined
-    const subjects = numberAt(input, 'subjects') ?? 0
-    const positions = isObject(input) ? input['positions'] : undefined
-    if (!isObject(form) || !Array.isArray(positions)) {
-      throw new TypeError('No form to read')
-    }
-    const valueAt = await readGraphOverlayForm('example', form, subjects)
-    const asked: unknown[] = positions
-    return asked.map(position =>
-      typeof position === 'number' ? (valueAt(position) ?? null) : null,
-    )
   },
   // The builder's documents validate, but for W13 where the host skips the
   // lockfile encoder, survive loading, and compose commutatively and
@@ -881,7 +867,7 @@ export const SCENARIOS = {
         failures.push(`written document breaks ${rules.join()}`)
         continue
       }
-      const loaded = await MicroSBOMOverlays.load(docA, identity, HOST)
+      const loaded = await MicroSBOMOverlays.load(JSON.stringify(docA), identity, HOST)
       const compose = (...parts: MicroSBOMOverlays<string, HostValues>[]) =>
         composeMicroSBOMOverlays(HOST, identity, parts).then(composed =>
           text(composed),
@@ -941,7 +927,7 @@ export const SCENARIOS = {
       )
       if (!validation) {
         refused++
-        const loadError = await MicroSBOMOverlays.load(doc, identity, HOST).then(
+        const loadError = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, HOST).then(
           () => new Error('accepts a document that is not I-JSON'),
           (thrown: unknown) => thrown,
         )
@@ -953,7 +939,7 @@ export const SCENARIOS = {
       const rules = rulesOf(validation.problems)
       let overlays: MicroSBOMOverlays<string, HostValues> | undefined
       try {
-        overlays = await MicroSBOMOverlays.load(doc, identity, HOST)
+        overlays = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, HOST)
         loaded++
         const broken = rules.filter(rule => OVERLAY_RULES.has(rule))
         if (broken.length) {

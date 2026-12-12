@@ -70,9 +70,12 @@ function parsed(text: string): unknown {
   return JSON.parse(text)
 }
 
-/** An engine refusal of reading overlays as the error the host catches. */
-export function graphOverlayEngineError(error: unknown): unknown {
-  return engineError(error, (rule, message) => new GraphRecordError(rule, message), overlayError)
+/** An engine refusal of reading overlays as the error the host catches; a record rule's as `refuse` gives it. */
+export function graphOverlayEngineError(
+  error: unknown,
+  refuse: (rule: string, message: string) => Error = (rule, message) => new GraphRecordError(rule, message),
+): unknown {
+  return engineError(error, refuse, overlayError)
 }
 
 function overlayError(kind: string, rule: string | undefined, message: string): Error | undefined {

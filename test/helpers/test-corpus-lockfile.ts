@@ -1,19 +1,10 @@
 import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
-import { MICRO_SBOM_BUILT_INS } from '../../src/format/micro-sbom-built-ins.js'
-import { graphLayout } from '../../src/graph/graph-layout.js'
 import { lockfileFormProblems, lockfileEncoding } from './test-lockfile.js'
-import {
-  graphItemReader,
-  graphOverlayRecords,
-  graphOverlaysAmong,
-  microSBOMOverlayValues,
-  microSBOMSubjectGraph,
-} from '../../src/overlay/overlay.js'
-import { GraphOverlayOwners } from '../../src/overlay/overlay-declarations.js'
-import { GraphRecordReader, graphItemBudget } from '../../src/overlay/overlay-records.js'
+import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import { CORPUS_REGISTRIES } from './test-corpus.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { valueCoreProblems } from './test-corpus-core.js'
+import { identity, subjectPositions } from './test-utils.js'
 import { laidOut } from './test-record-list.js'
 import { below, random } from './test-scenarios.js'
 
@@ -159,21 +150,14 @@ async function encoderCases(): Promise<LockfileCase[]> {
 type Doc = Record<string, unknown>[]
 
 async function declaredPaths(written: unknown): Promise<number[][]> {
-  const layout = graphLayout(MICRO_SBOM_SPEC, written)
-  if ('rule' in layout || (await valueCoreProblems(MICRO_SBOM_SPEC, written)).length) {
+  if ((await valueCoreProblems(MICRO_SBOM_SPEC, written)).length) {
     throw new Error('A generated document breaks the core rules')
   }
-  const owners = GraphOverlayOwners.of(CORPUS_REGISTRIES['micro-sbom'], MICRO_SBOM_BUILT_INS)
-  const { scoped, chunks } = graphOverlayRecords(layout, owners)
-  const reader = new GraphRecordReader(chunks, graphItemBudget(written))
-  const items = await graphItemReader(owners, scoped, reader)
-  const registered = graphOverlaysAmong(owners, scoped)
-  const walked = await microSBOMOverlayValues(await microSBOMSubjectGraph(JSON.stringify(written)), registered, reader, items)
-  const values = walked[registered.findIndex(overlay => overlay.name === 'declarations')]
-  if (!Array.isArray(values)) {
+  const loaded = await MicroSBOMOverlays.load(JSON.stringify(written), identity, CORPUS_REGISTRIES['micro-sbom'])
+  if (!loaded.keys.includes('declarations')) {
     throw new Error('A generated document has no declarations')
   }
-  return values.map(({ path }) => path)
+  return (await subjectPositions(loaded, 'declarations')).map(([, positions]) => positions)
 }
 
 function listOf(record: Record<string, unknown>, name: string): number[] {

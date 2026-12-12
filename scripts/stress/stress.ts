@@ -244,10 +244,6 @@ function readBytes(options: Options): Uint8Array {
   return readFileSync(options.doc)
 }
 
-function parseDocument(bytes: Uint8Array): unknown {
-  return JSON.parse(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8'))
-}
-
 const identity = (id: string) => id
 
 async function buildStage(meter: Meter, options: Options): Promise<void> {
@@ -356,22 +352,13 @@ async function tightLoad(
   }
 }
 
-// Its own scope, so the document's bytes are dropped once parsed.
-async function readAndParse(meter: Meter, options: Options): Promise<unknown> {
-  const bytes = await meter.phase('read bytes', async () => readBytes(options))
-  const doc = bytes.value
-  if (!doc) {
-    return undefined
-  }
-  await meter.phase('store load (bytes)', async () => (await MicroSBOMStore.load(doc, identity)).store.size, size => ({ detail: `${size} nodes` }))
-  return (await meter.phase('parse', async () => parseDocument(doc))).value
-}
-
 async function readStage(meter: Meter, options: Options): Promise<void> {
-  const value = await readAndParse(meter, options)
-  if (value === undefined) {
+  const bytes = await meter.phase('read bytes', async () => readBytes(options))
+  const value = bytes.value
+  if (!value) {
     return
   }
+  await meter.phase('store load (bytes)', async () => (await MicroSBOMStore.load(value, identity)).store.size, size => ({ detail: `${size} nodes` }))
   const trees = new GraphTreeMeter()
   // Only the outcome is kept, so the tight loads below start without these overlays held.
   const { outcome } = (
@@ -456,7 +443,7 @@ async function queriesStage(meter: Meter, options: Options): Promise<void> {
     return
   }
   const doc = bytes.value
-  const loaded = await meter.phase('parse and overlays load', async () => MicroSBOMOverlays.load(parseDocument(doc), identity, STRESS_REGISTRY))
+  const loaded = await meter.phase('overlays load (bytes)', async () => MicroSBOMOverlays.load(doc, identity, STRESS_REGISTRY))
   const overlays: MicroSBOMOverlays<string, StressValues> | undefined = loaded.value
   const built = await meter.phase('engine (bytes)', async () =>
     overlays

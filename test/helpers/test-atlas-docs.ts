@@ -188,6 +188,6 @@ export async function atlasOverlaid(
   const written = await overlays.document()
   return {
     written,
-    overlays: await GraphOverlays.read(await loadedAtlas(written), written, ATLAS_OVERLAYS, ATLAS_BUILT_INS),
+    overlays: await GraphOverlays.read(await loadedAtlas(written), JSON.stringify(written), ATLAS_OVERLAYS, ATLAS_BUILT_INS),
   }
 }

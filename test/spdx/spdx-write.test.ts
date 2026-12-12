@@ -29,7 +29,7 @@ function emptyOverlays() {
 
 async function reloaded(overlays: MicroSBOMOverlays<string, Values>) {
   const loaded = await MicroSBOMOverlays.load(
-    JSON.parse(JSON.stringify(await overlays.document())),
+    JSON.stringify(await overlays.document()),
     identity,
     REGISTRY,
   )

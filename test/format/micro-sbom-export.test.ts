@@ -59,7 +59,7 @@ describe('exportMicroSBOM', () => {
       const built = await build()
       await expectWhole(
         await MicroSBOMOverlays.load(
-          await built.document(),
+          JSON.stringify(await built.document()),
           identity,
           GENERATED_REGISTRY,
         ),

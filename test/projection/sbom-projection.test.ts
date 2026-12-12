@@ -38,7 +38,7 @@ describe('projectSBOMs', () => {
   it('projects each workspace as the reference does', async () => {
     for (const build of [composition, replacement, workspaceModules]) {
       const doc = await (await build()).document()
-      const overlays = await MicroSBOMOverlays.load(doc, identity, MICRO_SBOM_OVERLAYS)
+      const overlays = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, MICRO_SBOM_OVERLAYS)
       const numbering = await overlays.store.documentNumbering()
       const subjects = workspaceSubjects(doc)
       const projections: SBOMProjection[] = []

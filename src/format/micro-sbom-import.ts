@@ -83,7 +83,7 @@ export async function importMicroSBOM<P, Values>(
 ): Promise<MicroSBOMOverlays<P, Values>> {
   const parsed = parsedText(text)
   if (isObject(parsed) && !('encoding' in parsed)) {
-    return MicroSBOMOverlays.load(parsed, idOf, registry, options)
+    return MicroSBOMOverlays.load(text, idOf, registry, options)
   }
   if (!isObject(parsed) || parsed['encoding'] !== 'macrograph') {
     throw new MicroSBOMMacrographError(
@@ -102,17 +102,16 @@ export async function importMicroSBOM<P, Values>(
     throw new MicroSBOMRecordError('E8', refused)
   }
   const { store, values, nodeOf } = await graphOf(macrograph, reader)
-  const written = await store.numbering()
+  const numbered = await store.numbering()
   const meter = options.meter ?? new GraphTreeMeter(options.treeBudget)
-  const overlays = await MicroSBOMOverlays.load(
-    await store.document(),
-    idOf,
-    registry,
-    { meter },
-  )
+  const written: string[] = []
+  for await (const piece of store.chunks()) {
+    written.push(piece)
+  }
+  const overlays = await MicroSBOMOverlays.load(written.join(''), idOf, registry, { meter })
   const numbering = await overlays.store.documentNumbering()
   for (const { owner, path, value } of values) {
-    const nodes = path.map(ref => numbering.node(written.position(nodeOf(ref))))
+    const nodes = path.map(ref => numbering.node(numbered.position(nodeOf(ref))))
     set(overlays, owner, nodes, value)
   }
   const merged = reader.skipped.some(({ part }) => part === 'member')

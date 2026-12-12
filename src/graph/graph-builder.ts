@@ -188,13 +188,6 @@ export async function refuseGraphText(doc: unknown): Promise<void> {
   }
 }
 
-/** A document's JSON text, refusing a value JSON cannot hold, that is not I-JSON or that nests past `GRAPH_MAX_DEPTH`. */
-export async function graphValueBytes(doc: unknown): Promise<Uint8Array> {
-  // JSON.stringify drops or rewrites what JSON cannot hold or I-JSON refuses, so the value is checked first.
-  await refuseGraphText(doc)
-  return new TextEncoder().encode(JSON.stringify(doc))
-}
-
 /** A document's JSON text as the engine reads it, refusing a lone surrogate, which UTF-8 cannot hold. */
 export function graphTextBytes(document: Uint8Array | string): Uint8Array {
   if (typeof document !== 'string') {

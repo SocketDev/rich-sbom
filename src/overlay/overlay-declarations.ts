@@ -545,25 +545,6 @@ export class GraphOverlayOwners {
     return at === undefined ? name : `${name} of declaration ${at}`
   }
 
-  writtenText(text: string): string {
-    if (!text.includes('#')) {
-      return text
-    }
-    const keys = [...this.byKey.values()]
-      .filter(({ key, name }) => key !== name)
-      .map(({ key }) => key)
-      .sort((x, y) => y.length - x.length)
-    if (!keys.length) {
-      return text
-    }
-    const escaped = keys.map(key => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    return text.replace(new RegExp(`(?:${escaped.join('|')})(?:/[^\\s,]*)?`, 'g'), spot => this.written(spot))
-  }
-
-  writtenError(error: GraphOverlayError): GraphOverlayError {
-    return new GraphOverlayError(error.rule, this.written(error.overlay), this.writtenText(error.detail))
-  }
-
   /** `owner`, another reader's, as this one holds it. */
   adopt(owner: GraphOverlayOwner): GraphOverlayOwner {
     if (owner.declared) {
