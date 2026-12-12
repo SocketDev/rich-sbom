@@ -32,7 +32,6 @@ import {
   replacedRecords,
 } from '../helpers/test-utils.js'
 import { graphBlockKeys } from '../../src/graph/graph-layout.js'
-import { GraphTextError } from '../../src/graph/graph-errors.js'
 import { laidOut, nodeListOf, writtenText } from '../helpers/test-record-list.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
 
@@ -56,7 +55,7 @@ async function text(...fixtures: Fixture[]): Promise<string> {
 async function textOfDocs(...docs: unknown[]): Promise<string> {
   const store = newStore()
   for (const doc of docs) {
-    await store.addDocument(microSBOMOf(doc))
+    await store.addDocument(JSON.stringify(microSBOMOf(doc)))
   }
   return textOf(store)
 }
@@ -841,7 +840,7 @@ describe('MicroSBOMStore', () => {
       root: 9,
       members: [10, 11],
     })
-    await expect(MicroSBOMStore.load(rootless, identity)).rejects.toThrow('W3:')
+    await expect(MicroSBOMStore.load(JSON.stringify(rootless), identity)).rejects.toThrow('W3:')
   })
 
   it('reads back each node as it is added', async () => {
@@ -852,35 +851,33 @@ describe('MicroSBOMStore', () => {
   })
 
   it('loads a document it wrote numbered as it would number it', async () => {
-    const doc = await writtenDoc(
+    const written = await text(
       reactor,
       store => guavaUser(store, ['a', 'b']),
       mutualA,
     )
-    const { store, numbering } = await MicroSBOMStore.load(doc, identity)
+    const { store, numbering } = await MicroSBOMStore.load(written, identity)
     expect(await store.numbering()).toBe(numbering)
-    expect(await textOf(store)).toBe(documentText(doc))
-    expect(await textOf(await composeMicroSBOMs(identity, [store]))).toBe(
-      documentText(doc),
-    )
+    expect(await textOf(store)).toBe(written)
+    expect(await textOf(await composeMicroSBOMs(identity, [store]))).toBe(written)
   })
 
   it('merges what is added to a loaded store with what it holds', async () => {
-    const doc = await writtenDoc(reactor)
-    const { store } = await MicroSBOMStore.load(doc, identity)
+    const written = await text(reactor)
+    const { store } = await MicroSBOMStore.load(written, identity)
     const size = store.size
-    await store.addDocument(doc)
+    await store.addDocument(written)
     expect(store.size).toBe(size)
     const consumer: Fixture = to => guavaUser(to, ['z'])
-    await store.addDocument(await writtenDoc(consumer))
+    await store.addDocument(await text(consumer))
     expect(await textOf(store)).toBe(
       documentText(await writtenDoc(reactor, consumer)),
     )
   })
 
   it('refuses a cycle added to a loaded store', async () => {
-    const { store } = await MicroSBOMStore.load(await writtenDoc(pair), identity)
-    await expect(store.addDocument(await writtenDoc(pair))).rejects.toThrow(
+    const { store } = await MicroSBOMStore.load(await text(pair), identity)
+    await expect(store.addDocument(await text(pair))).rejects.toThrow(
       /takes no cycles/,
     )
   })
@@ -890,7 +887,7 @@ describe('MicroSBOMStore', () => {
       type: 'package',
       id: FAILUREACCESS,
     })
-    await expect(MicroSBOMStore.load(doc, identity)).rejects.toThrow(/repeats/)
+    await expect(MicroSBOMStore.load(JSON.stringify(doc), identity)).rejects.toThrow(/repeats/)
   })
 
   it('refuses to load a document with a reference to no record of its type', async () => {
@@ -898,7 +895,7 @@ describe('MicroSBOMStore', () => {
       type: 'dependency',
       package: 99,
     })
-    await expect(MicroSBOMStore.load(doc, identity)).rejects.toThrow(/W1/)
+    await expect(MicroSBOMStore.load(JSON.stringify(doc), identity)).rejects.toThrow(/W1/)
   })
 
   it('refuses to load a document whose sets are out of order', async () => {
@@ -908,12 +905,12 @@ describe('MicroSBOMStore', () => {
       members: [9, 10, 11],
       unreached: [4, 3],
     })
-    await expect(MicroSBOMStore.load(doc, identity)).rejects.toThrow(/W4/)
+    await expect(MicroSBOMStore.load(JSON.stringify(doc), identity)).rejects.toThrow(/W4/)
   })
 
   it('refuses to load a document whose blocks are out of order', async () => {
     const { k, ...rest } = laidOut(MICRO_SBOM_SPEC, reactorRecords())
-    await expect(MicroSBOMStore.load({ ...rest, k }, identity)).rejects.toThrow(/W11/)
+    await expect(MicroSBOMStore.load(JSON.stringify({ ...rest, k }), identity)).rejects.toThrow(/W11/)
   })
 
   it('refuses an edge to a node of the wrong kind', () => {
@@ -928,12 +925,10 @@ describe('MicroSBOMStore', () => {
         JSON.stringify(reactorRecords()),
       )
       change(doc)
-      return microSBOMOf(doc)
+      return JSON.stringify(microSBOMOf(doc))
     }
-    const headed = (header: Record<string, unknown>) => ({
-      ...laidOut(MICRO_SBOM_SPEC, reactorRecords()),
-      ...header,
-    })
+    const headed = (header: Record<string, unknown>) =>
+      JSON.stringify({ ...laidOut(MICRO_SBOM_SPEC, reactorRecords()), ...header })
     const stray = hostile(doc => {
       doc.push({
         type: 'package',
@@ -984,9 +979,8 @@ describe('MicroSBOMStore', () => {
     expect(text).toContain(
       '"d":[{"p":0},{"p":0,"u":true}]',
     )
-    const doc: unknown = JSON.parse(text)
     expect(await validateMicroSBOM(text, MICRO_SBOM_OVERLAYS)).toEqual([])
-    const { store: loaded } = await MicroSBOMStore.load(doc, identity)
+    const { store: loaded } = await MicroSBOMStore.load(text, identity)
     expect(await textOf(loaded)).toBe(text)
   })
 
@@ -1006,10 +1000,10 @@ describe('MicroSBOMStore', () => {
       { type: 'dependency', package: 0, unresolved: false },
     ]) {
       const doc = records(dependency)
-      await expect(MicroSBOMStore.load(doc, identity)).rejects.toMatchObject({
+      await expect(MicroSBOMStore.load(JSON.stringify(doc), identity)).rejects.toMatchObject({
         rule: 'W2',
       })
-      await expect(newStore().addDocument(doc)).rejects.toMatchObject({
+      await expect(newStore().addDocument(JSON.stringify(doc))).rejects.toMatchObject({
         rule: 'W2',
       })
       expect(await validateMicroSBOM(JSON.stringify(doc), MICRO_SBOM_OVERLAYS)).toContainEqual(
@@ -1031,23 +1025,6 @@ describe('MicroSBOMStore', () => {
       rule: 'W2',
       message: 'W2: dependency input 0 has unresolved other than true',
     })
-  })
-
-  it('refuses a version of a null-prototype object as E5, and of a symbol as no JSON text', async () => {
-    const bare: object = Object.create(null)
-    for (const [version, refused, matched] of [
-      [bare, MicroSBOMRecordError, { rule: 'E5' }],
-      [Symbol('1'), GraphTextError, { message: 'Document text: has a value JSON cannot hold' }],
-    ] as const) {
-      const doc = { ...laidOut(MICRO_SBOM_SPEC, reactorRecords()), version }
-      for (const read of [
-        () => MicroSBOMStore.load(doc, identity),
-        () => newStore().addDocument(doc),
-      ]) {
-        await expect(read()).rejects.toThrow(refused)
-        await expect(read()).rejects.toMatchObject(matched)
-      }
-    }
   })
 
   it('refuses to number a dependency no workspace walk reaches', async () => {

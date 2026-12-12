@@ -818,12 +818,12 @@ export const SCENARIOS = {
     return { rules: rulesOf(problems) }
   },
   async load(input: unknown) {
-    const { store } = await MicroSBOMStore.load(documentOf(input), identity)
+    const { store } = await MicroSBOMStore.load(textOf(input), identity)
     return { size: store.size }
   },
   async addDocument(input: unknown) {
     const store = new MicroSBOMStore(identity)
-    await store.addDocument(documentOf(input))
+    await store.addDocument(textOf(input))
     return { size: store.size }
   },
   async loadOverlays(input: unknown) {

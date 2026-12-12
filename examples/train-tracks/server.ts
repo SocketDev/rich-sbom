@@ -184,7 +184,7 @@ export async function answer(text: string, ran: Ran = () => undefined): Promise<
   at = performance.now()
   let problems: GraphProblem[]
   try {
-    problems = await validateGraph(SPEC, doc)
+    problems = await validateGraph(SPEC, bytes)
   } catch (error) {
     problems = [refusal(error)]
   }

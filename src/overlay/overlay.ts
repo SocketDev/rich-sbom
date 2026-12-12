@@ -1,6 +1,6 @@
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 import { MICRO_SBOM_SPEC, isObject, isPosition } from '../format/document.js'
-import { TextChunks, addUnknownParts, graphUnknownRefusal, refuseGraphText } from '../graph/graph-builder.js'
+import { TextChunks, addUnknownParts, graphUnknownRefusal, graphValueBytes, refuseGraphText } from '../graph/graph-builder.js'
 import { graphLayout } from '../graph/graph-layout.js'
 import { rebindGraphOverlays } from '../graph/graph-rebind.js'
 import {
@@ -122,8 +122,8 @@ function subjectKinds(spec: GraphSpec, subject: string): readonly string[] {
 
 export { storeSubjectGraph }
 
-/** The subject graph of a document, a value or its written bytes. */
-export async function microSBOMSubjectGraph(doc: unknown): Promise<GraphSubjectGraph> {
+/** The subject graph of a document's JSON text. */
+export async function microSBOMSubjectGraph(doc: Uint8Array | string): Promise<GraphSubjectGraph> {
   const { store, numbering } = await MicroSBOMStore.load(doc, (id: string) => id)
   return storeSubjectGraph(store, numbering)
 }
@@ -1819,7 +1819,7 @@ export class MicroSBOMOverlays<P, Values> extends GraphOverlays<
     registry: GraphOverlayRegistry<Values>,
     options: GraphOverlayLoadOptions = {},
   ): Promise<MicroSBOMOverlays<P, Values>> {
-    const { store } = await MicroSBOMStore.load(doc, idOf)
+    const { store } = await MicroSBOMStore.load(await graphValueBytes(doc), idOf)
     const overlays = new MicroSBOMOverlays(store, registry)
     await overlays.readDocument(doc, options)
     return overlays

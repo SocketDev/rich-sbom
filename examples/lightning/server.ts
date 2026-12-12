@@ -263,13 +263,13 @@ function memory(): Memory {
 export async function storm(seed: number): Promise<Storm> {
   const spec = compileGraphSpec(JSON.parse(await readFile(new URL('spec.json', HERE), 'utf8')))
   const generated = sky(seed)
+  const bytes = new TextEncoder().encode(generated.text)
   let at = performance.now()
-  const problems = await validateGraph(spec, JSON.parse(generated.text))
+  const problems = await validateGraph(spec, bytes)
   const validateMs = since(at)
   if (problems.length) {
     throw new Error(`The generated sky breaks ${problems.map(problem => problem.rule).join(', ')}`)
   }
-  const bytes = new TextEncoder().encode(generated.text)
   at = performance.now()
   const queries = new GraphQueryEngine(spec, bytes)
   const buildMs = since(at)

@@ -35,7 +35,7 @@ function textOf(name: string): string {
 
 async function storeOf(text: string): Promise<MicroSBOMStore<string>> {
   const store = newStore()
-  await store.loadWritten(JSON.parse(text))
+  await store.loadWritten(text)
   return store
 }
 
@@ -136,7 +136,7 @@ describe('NativeLoaded', () => {
     const text = textOf('spec-example')
     const store = newStore()
     const empty = store.native.mark()
-    await store.loadWritten(JSON.parse(text))
+    await store.loadWritten(text)
     const loaded = await loadedOn(store, text)
     store.native.rollBack(empty)
     expect(() => loaded.overlays()).toThrow('The store dropped nodes the overlays were read for')

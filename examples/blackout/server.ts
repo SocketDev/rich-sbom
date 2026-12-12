@@ -532,13 +532,13 @@ async function engineOf(spec: GraphSpec, found: City, closed: ReadonlySet<number
   let at = performance.now()
   const text = documentOf(found, closed)
   const documentMs = since(at)
+  const bytes = new TextEncoder().encode(text)
   at = performance.now()
-  const problems = validate ? await validateGraph(spec, JSON.parse(text)) : []
+  const problems = validate ? await validateGraph(spec, bytes) : []
   const validateMs = validate ? since(at) : undefined
   if (problems.length) {
     throw new Error(`The generated city breaks ${problems.map(problem => problem.rule).join(', ')}`)
   }
-  const bytes = new TextEncoder().encode(text)
   at = performance.now()
   const queries = new GraphQueryEngine(spec, bytes)
   const buildMs = since(at)

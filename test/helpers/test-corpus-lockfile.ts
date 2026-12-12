@@ -168,7 +168,7 @@ async function declaredPaths(written: unknown): Promise<number[][]> {
   const reader = new GraphRecordReader(chunks, graphItemBudget(written))
   const items = await graphItemReader(owners, scoped, reader)
   const registered = graphOverlaysAmong(owners, scoped)
-  const walked = await microSBOMOverlayValues(await microSBOMSubjectGraph(written), registered, reader, items)
+  const walked = await microSBOMOverlayValues(await microSBOMSubjectGraph(JSON.stringify(written)), registered, reader, items)
   const values = walked[registered.findIndex(overlay => overlay.name === 'declarations')]
   if (!Array.isArray(values)) {
     throw new Error('A generated document has no declarations')

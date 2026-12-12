@@ -123,7 +123,7 @@ async function flown(port: number, to: number): Promise<readonly FactionRoutes[]
 describe('the galaxy generator', () => {
   it('writes the same valid galaxy from one seed', async () => {
     const bytes = await readFile(galaxy.file)
-    expect(await validateGraph(await galaxySpec(), JSON.parse(bytes.toString()))).toEqual([])
+    expect(await validateGraph(await galaxySpec(), bytes)).toEqual([])
     const again = join(dir, 'again.json')
     await writeGalaxy(again, SYSTEMS, 1)
     expect((await readFile(again)).equals(bytes)).toBe(true)

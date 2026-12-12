@@ -106,14 +106,13 @@ export function board(rows: number, bent: Bent): Board {
 export type Built = { readonly engine: GraphQueryEngine; readonly bytes: number; readonly validateMs: number; readonly buildMs: number }
 
 export async function built(rows: number, bent: Bent): Promise<Built> {
-  const doc = board(rows, bent)
+  const bytes = new TextEncoder().encode(JSON.stringify(board(rows, bent)))
   let at = performance.now()
-  const problems = await validateGraph(SPEC, doc)
+  const problems = await validateGraph(SPEC, bytes)
   const validateMs = performance.now() - at
   if (problems.length) {
     throw new RangeError(`The board breaks ${problems.map(problem => `${problem.rule} (${problem.detail})`).join(', ')}`)
   }
-  const bytes = new TextEncoder().encode(JSON.stringify(doc))
   at = performance.now()
   const engine = new GraphQueryEngine(SPEC, bytes)
   return { engine, bytes: bytes.length, validateMs, buildMs: performance.now() - at }

@@ -93,7 +93,7 @@ describe('the generated houses', () => {
 
   it('keeps the spec and reaches back past the sixteenth generation', async () => {
     const { text } = await extract(lineage())
-    expect(await validateGraph(PEDIGREE, JSON.parse(text))).toEqual([])
+    expect(await validateGraph(PEDIGREE, text)).toEqual([])
     expect(houses.report.generations).toBeGreaterThanOrEqual(16)
     expect(houses.report.incomplete.length).toBeGreaterThan(0)
     expect(houses.report.twoFathers.length + houses.report.bothRoles.length).toBeGreaterThan(0)

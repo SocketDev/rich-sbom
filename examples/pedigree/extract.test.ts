@@ -44,7 +44,7 @@ function disputed(): Lineage {
 describe('the pedigree document', () => {
   it('keeps every claim as stated, and reports what disagrees or is unrecorded', async () => {
     const { text, report } = await extract(disputed())
-    expect(await validateGraph(PEDIGREE, JSON.parse(text))).toEqual([])
+    expect(await validateGraph(PEDIGREE, text)).toEqual([])
     expect(report).toMatchObject({
       root: 'P8',
       people: 8,

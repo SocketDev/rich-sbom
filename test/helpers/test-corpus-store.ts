@@ -68,18 +68,13 @@ function mapped(spec: GraphSpec, input: Input, at: (row: number) => number): Gra
   )
 }
 
-/** How a store reads a document's text: as its bytes, or as the value it parses to. */
-export type StoreRead = (text: string) => unknown
-
-const asBytes: StoreRead = text => new TextEncoder().encode(text)
-
-async function made(spec: GraphSpec, { load, documents = [], batches = [] }: StoreSteps, read: StoreRead): Promise<CorpusStore> {
+async function made(spec: GraphSpec, { load, documents = [], batches = [] }: StoreSteps): Promise<CorpusStore> {
   const store = corpusStore(spec)
   if (load !== undefined) {
-    await store.loadWritten(read(load))
+    await store.loadWritten(load)
   }
   for (const doc of documents) {
-    await store.addDocument(read(doc))
+    await store.addDocument(doc)
   }
   const nodes: number[] = []
   for (const inputs of batches) {
@@ -103,12 +98,12 @@ async function made(spec: GraphSpec, { load, documents = [], batches = [] }: Sto
 }
 
 /** What a store, or the stores composed in turn, write; or the first refusal. */
-export async function storeAnswer(spec: string, stores: readonly StoreSteps[], read: StoreRead = asBytes): Promise<StoreAnswer> {
+export async function storeAnswer(spec: string, stores: readonly StoreSteps[]): Promise<StoreAnswer> {
   const compiled = corpusSpec(spec)
   try {
     const built: CorpusStore[] = []
     for (const steps of stores) {
-      built.push(await made(compiled, steps, read))
+      built.push(await made(compiled, steps))
     }
     let store = built[0]
     if (built.length > 1) {
