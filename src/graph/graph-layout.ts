@@ -22,9 +22,6 @@ function isObject(value: unknown): value is { readonly [name: string]: unknown }
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** A record as a writer gives it: its block's key and its canonical JSON. */
-export type GraphWrittenRecord = { readonly block: string; readonly text: string }
-
 /** The blocks' keys in the order §3 writes them: node blocks, declarations, chunks, overlays. */
 export function graphBlockKeys(spec: GraphSpec): string[] {
   return [

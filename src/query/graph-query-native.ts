@@ -72,11 +72,6 @@ export type NativeValidation = {
   readonly unchecked: NativeProblem[]
 }
 
-// Records of one block, one per line; no block past the last.
-export type NativeRecordBatch = { readonly block?: string; readonly text: string }
-
-export type NativeRecords = { next(maxBytes: number): Promise<NativeRecordBatch> }
-
 // Inputs name stored nodes or each other, `~at` for input `at`. Each input is its kind, each of its
 // kind's strings by its length in `text`, in turn, then each of its flags and its forms' slots,
 // each name once, as a list by length and targets, which may repeat. -1 is absent, -3 another
@@ -102,7 +97,7 @@ export type NativeStore = {
   documentNumbering(size: number): Promise<NativeNumbering>
   // A query engine over the first `size` nodes, as over the document they write.
   engine(size: number, hasOverlays: boolean, unresolvedOverlays: string[], unresolvedKinds: Record<string, string>): Promise<NativeEngine>
-  records(numbering: NativeNumbering): NativeRecords
+  text(numbering: NativeNumbering): NativeText
   rows(from: number): NativeRows
   // The texts of string ids from `from` on; ids start at 1, the empty string's.
   texts(from: number): string[]

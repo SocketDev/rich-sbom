@@ -1,13 +1,11 @@
 import { engine } from '../engine/engine.js'
 import { GraphRecordError, GraphTextError, engineError } from './graph-errors.js'
 import { graphKindAt } from './graph-spec.js'
-import { graphBlockKeys } from './graph-layout.js'
 import { graphRecordReader } from './graph-records.js'
 import { iJsonBreak } from '../util/i-json.js'
 import { IntColumn } from '../util/int-column.js'
 
 import type { GraphForm, GraphKind, GraphSpec } from './graph-spec.js'
-import type { GraphWrittenRecord } from './graph-layout.js'
 import type { GraphRecord, GraphRecordReader } from './graph-records.js'
 import type {
   NativeDocumentRecords,
@@ -17,6 +15,7 @@ import type {
   NativeReached,
   NativeRows,
   NativeStore,
+  NativeText,
   NativeUnknown,
 } from '../query/graph-query-native.js'
 
@@ -150,54 +149,6 @@ export function addUnknownParts(into: GraphUnknownPart[], parts: readonly GraphU
       into.push(part)
     }
   }
-}
-
-/** A micrograph's text (§3): its header, then each block's records in turn. */
-export async function* documentChunks(
-  spec: GraphSpec,
-  records: AsyncIterable<GraphWrittenRecord>,
-  size: number,
-): AsyncGenerator<string> {
-  const chunks = new TextChunks(size)
-  const order = graphBlockKeys(spec)
-  let block = -1
-  yield* chunks.write(`{"spec":${JSON.stringify(spec.name)},"version":${spec.version}`)
-  for await (const record of records) {
-    if (record.block === order[block]) {
-      yield* chunks.write(`,${record.text}`)
-      continue
-    }
-    const next = order.indexOf(record.block)
-    if (next <= block) {
-      throw new Error(`A record of block ${record.block} follows a later block`)
-    }
-    yield* chunks.write(`${block < 0 ? '' : ']'},${JSON.stringify(record.block)}:[${record.text}`)
-    block = next
-  }
-  yield* chunks.write(block < 0 ? '}' : ']}')
-  yield* chunks.end()
-}
-
-/** A micrograph read back from its records, without its whole text at once. */
-export async function graphDocument<D extends object>(
-  spec: GraphSpec,
-  records: AsyncIterable<GraphWrittenRecord>,
-): Promise<D> {
-  const doc: D = JSON.parse(`{"spec":${JSON.stringify(spec.name)},"version":${spec.version}}`)
-  let block = ''
-  let list: unknown[] = []
-  for await (const record of records) {
-    if (record.block !== block) {
-      if (Object.hasOwn(doc, record.block)) {
-        throw new Error(`A record of block ${record.block} follows a later block`)
-      }
-      block = record.block
-      list = []
-      Object.assign(doc, { [block]: list })
-    }
-    list.push(JSON.parse(record.text))
-  }
-  return doc
 }
 
 export class TextChunks {
@@ -703,21 +654,39 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
     return this.settled(() => this.engine(this.native.reached(this.size, dropUnknown)))
   }
 
-  chunks(size = CHUNK_SIZE): AsyncGenerator<string> {
-    return documentChunks(this.spec, this.records(), size)
+  /** The store's micrograph text, in pieces of `size` UTF-16 code units, none ending inside a surrogate pair. */
+  async *chunks(size = CHUNK_SIZE): AsyncGenerator<string> {
+    const pieces = new TextChunks(size)
+    for await (const read of this.reads()) {
+      yield* pieces.write(read)
+    }
+    yield* pieces.end()
   }
 
-  async *records(): AsyncGenerator<GraphWrittenRecord> {
+  /** The store's micrograph text whole. */
+  async text(): Promise<string> {
+    let text = ''
+    for await (const read of this.reads()) {
+      text += read
+    }
+    return text
+  }
+
+  // Each read is a round trip holding the store, so reads are large but bounded.
+  private async *reads(): AsyncGenerator<string> {
     const numbering = await this.numbering()
-    const records = this.native.records(numbering.native)
+    let text: NativeText
+    try {
+      text = this.native.text(numbering.native)
+    } catch (error) {
+      throw this.refused(error)
+    }
     for (;;) {
-      const { block, text } = await records.next(CHUNK_SIZE)
-      if (block === undefined) {
+      const read = await this.engine(text.next(1 << 20))
+      if (read === null) {
         return
       }
-      for (const line of text.split('\n')) {
-        yield { block, text: line }
-      }
+      yield read
     }
   }
 }

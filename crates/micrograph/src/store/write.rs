@@ -31,7 +31,7 @@ fn quoted(text: &str) -> String {
 
 /// Each node's record as §6 writes it: canonical JSON, each form's members by
 /// key in code-unit order, each target its index in its kind's block.
-pub struct RecordWriter {
+pub(crate) struct RecordWriter {
     fields: Vec<Vec<Vec<Field>>>,
 }
 
@@ -143,9 +143,18 @@ impl Store {
     /// The micrograph's text (§3): its header, then each block's records in turn.
     /// Refuses where it holds what its spec does not know (E8).
     pub fn document(&mut self) -> Done<String> {
-        self.refuse_unknown()?;
         let numbering = self.numbering(self.size())?;
-        Ok(Pieces::new(self.shared_spec().clone(), numbering, Vec::new()).text(self.records()))
+        Ok(self.pieces(numbering)?.text(self.records()))
+    }
+
+    /// The micrograph `numbering` writes, to write in pieces. Refuses as `document`.
+    pub fn pieces(&self, numbering: Arc<Numbering>) -> Done<Pieces> {
+        self.refuse_unknown()?;
+        Ok(Pieces::new(
+            self.shared_spec().clone(),
+            numbering,
+            Vec::new(),
+        ))
     }
 }
 

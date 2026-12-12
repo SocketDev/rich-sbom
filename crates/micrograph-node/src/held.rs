@@ -344,12 +344,7 @@ impl Task for HeldWriteTask {
         _: Env,
         (pieces, size, cuts): (Pieces, usize, usize),
     ) -> napi::Result<NativeText> {
-        Ok(NativeText {
-            store: self.store.clone(),
-            size,
-            cuts,
-            pieces: Arc::new(Mutex::new(Some(pieces))),
-        })
+        Ok(NativeText::of(self.store.clone(), size, cuts, pieces))
     }
 }
 
@@ -361,6 +356,17 @@ pub struct NativeText {
     cuts: usize,
     // None once a read panicked midway, leaving the rest torn.
     pieces: Arc<Mutex<Option<Pieces>>>,
+}
+
+impl NativeText {
+    pub(crate) fn of(store: Shared, size: usize, cuts: usize, pieces: Pieces) -> NativeText {
+        NativeText {
+            store,
+            size,
+            cuts,
+            pieces: Arc::new(Mutex::new(Some(pieces))),
+        }
+    }
 }
 
 #[napi]
@@ -396,7 +402,7 @@ impl Task for TextTask {
         unbroken(&store)?;
         if !store.store.intact(self.cuts, self.size) {
             return Err(thrown(Fail::Error(
-                "The store dropped nodes since it was written".into(),
+                "The store dropped nodes the text writes".into(),
             )));
         }
         let mut slot = locked(&self.pieces);
