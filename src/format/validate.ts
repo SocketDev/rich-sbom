@@ -1,6 +1,6 @@
 import { MICRO_SBOM_SPEC } from './document.js'
 import { engine } from '../engine/engine.js'
-import { nativeGraphSpec } from '../graph/graph-builder.js'
+import { graphTextBytes, nativeGraphSpec } from '../graph/graph-builder.js'
 import { graphOverlayEngineError, nativeOverlayRegistries } from '../overlay/document-overlays.js'
 import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { MICRO_SBOM_BUILT_INS } from './micro-sbom-built-ins.js'
@@ -67,7 +67,7 @@ export async function validateMicroSBOM<Values>(
   { lockfileForm = true, itemBudget }: MicroSBOMValidateOptions = {},
 ): Promise<MicroSBOMProblem[]> {
   defineGraphOverlayRegistry(registry)
-  const bytes = typeof document === 'string' ? new TextEncoder().encode(document) : document
+  const bytes = graphTextBytes(document)
   let problems: NativeProblem[]
   try {
     problems = await engine().validateOf(

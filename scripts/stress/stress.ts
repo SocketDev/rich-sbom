@@ -17,7 +17,8 @@ import { microSBOMQueryEngine, microSBOMStoreQueryEngine } from '@socketsecurity
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { SOCKET_UNRESOLVED_OVERLAYS } from '@socketsecurity/micrograph/socket-overlays'
 import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
-import { GraphBudgetError, GraphTreeMeter } from '@socketsecurity/micrograph/subject-index'
+import { GraphBudgetError } from '@socketsecurity/micrograph/graph-errors'
+import { GraphTreeMeter } from '@socketsecurity/micrograph/subject-index'
 import { validateMicroSBOM } from '@socketsecurity/micrograph/validate'
 
 import { STRESS_REGISTRY, buildStressGraph, stressShape, stressTargets } from './stress-graph.js'

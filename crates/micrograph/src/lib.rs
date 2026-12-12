@@ -42,5 +42,5 @@ pub use spec::{Spec, SpecError};
 pub use store::{Numbering, Prefix, Reached, ReadDocument, RecordWriter, Store, StoreMark};
 pub use util::bytes::HeapBytes;
 pub use util::i_json::i_json_string;
-pub use util::js::read_optional_number;
+pub use util::js::{number as js_number, read_optional_number};
 pub use work::{Done, Fail, Meter, Rule, Stats};

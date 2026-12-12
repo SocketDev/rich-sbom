@@ -343,13 +343,13 @@ pub fn validate(
     built_ins: impl Into<Arc<Registry>>,
     options: ValidateOptions,
 ) -> Read<Vec<Problem>> {
-    let extensions = match options.lockfile_form {
-        true => bind_extensions(spec)?,
-        false => Vec::new(),
-    };
     let core = core_graph(spec, json)?;
     let Some((layout, records)) = core.graph else {
         return Ok(core.problems);
+    };
+    let extensions = match options.lockfile_form {
+        true => bind_extensions(spec)?,
+        false => Vec::new(),
     };
     // The core rules read the text as I-JSON already.
     let text = std::str::from_utf8(json).map_err(text_refused)?;

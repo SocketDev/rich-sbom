@@ -2,7 +2,6 @@ import { engine } from '../engine/engine.js'
 import { GraphRecordError, engineError } from '../graph/graph-errors.js'
 import { graphDeclarationOf, placeGraphDeclarations } from './overlay-declarations.js'
 import { GraphOverlayError } from './overlay-forms.js'
-import { GraphBudgetError } from './subject-index.js'
 import { graphOverlaySpecs, isGraphSharedSpec } from './overlay-registry.js'
 
 import type { GraphSpec } from '../graph/graph-spec.js'
@@ -77,9 +76,6 @@ export function graphOverlayEngineError(error: unknown): unknown {
 }
 
 function overlayError(kind: string, rule: string | undefined, message: string): Error | undefined {
-  if (kind === 'budget' && (rule === 'treeBudget' || rule === 'itemBudget')) {
-    return new GraphBudgetError(rule, Number(message))
-  }
   if (kind !== 'overlay' || rule === undefined || !isGraphOverlayRule(rule)) {
     return undefined
   }

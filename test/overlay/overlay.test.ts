@@ -4,7 +4,7 @@ import { canonicalJson, isJsonValue } from '../../src/util/canonical-json.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../../src/overlay/overlay-records.js'
 import { graphKeyedRecord } from '../../src/overlay/overlay-declarations.js'
 import { GraphItemWriter } from '../../src/overlay/overlay-items.js'
-import { GraphTextError } from '../../src/graph/graph-errors.js'
+import { GraphBudgetError, GraphTextError } from '../../src/graph/graph-errors.js'
 import { graphLayout } from '../../src/graph/graph-layout.js'
 import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import {
@@ -27,7 +27,6 @@ import { MicroSBOMStore } from '../../src/store/store.js'
 import { recordSubjectGraph } from '../helpers/test-subject-graph.js'
 import {
   MICRO_SBOM_SUBJECT_PATHS,
-  GraphBudgetError,
   GraphTreeMeter,
   forEachGraphSubject,
   forEachMicroSBOMSubject,

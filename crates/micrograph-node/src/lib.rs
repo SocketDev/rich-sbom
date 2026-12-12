@@ -22,7 +22,8 @@ mod store;
 use micrograph::{
     Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayBudget,
     OverlayValues, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Refusal, Rule,
-    RunOptions, Spec, SubjectSet, Universe, compile, core_problems, read_optional_number,
+    RunOptions, Spec, SubjectSet, Universe, compile, core_problems, js_number,
+    read_optional_number,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -91,7 +92,10 @@ pub(crate) fn overlay_refused(refusal: Refusal) -> Error {
                 OverlayBudget::Tree => "treeBudget",
                 OverlayBudget::Item => "itemBudget",
             };
-            Error::new(Status::GenericFailure, format!("budget:{name}\n{limit}"))
+            Error::new(
+                Status::GenericFailure,
+                format!("budget:{name}\n{}", js_number(limit)),
+            )
         }
         Refusal::Fail(fail) => thrown(fail),
     }

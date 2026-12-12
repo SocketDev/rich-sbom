@@ -9,6 +9,20 @@ export class GraphRecordError extends Error {
 
 export class GraphSpecError extends Error {}
 
+/** A host limit on reading overlays, not a rule of the spec, that a read went past. */
+export class GraphBudgetError extends Error {
+  constructor(
+    readonly budget: 'treeBudget' | 'itemBudget',
+    readonly limit: number,
+  ) {
+    super(
+      budget === 'treeBudget'
+        ? `The subject trees take more than the host's ${budget} of ${limit}`
+        : `The values as read hold more than the host's ${budget} of ${limit} items`,
+    )
+  }
+}
+
 /** A document's text that is not I-JSON (RFC 7493). */
 export class GraphTextError extends Error {}
 
@@ -22,7 +36,7 @@ export async function engineCall<T>(call: () => Promise<T>): Promise<T> {
 }
 
 // An engine refusal's first line is `<kind>:<rule>`; `other` reads the
-// kinds other than `record`, `text` and `spec`.
+// kinds other than `record`, `text`, `spec`, `type` and `budget`.
 export function engineError(
   error: unknown,
   refuse: (rule: string, message: string) => Error,
@@ -50,6 +64,9 @@ export function engineError(
   }
   if (kind === 'type') {
     return new TypeError(message)
+  }
+  if (kind === 'budget' && (rule === 'treeBudget' || rule === 'itemBudget')) {
+    return new GraphBudgetError(rule, Number(message))
   }
   return other(kind, rule, message) ?? new Error(message)
 }

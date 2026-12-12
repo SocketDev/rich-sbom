@@ -173,6 +173,17 @@ export async function graphValueBytes(doc: unknown): Promise<Uint8Array> {
   return new TextEncoder().encode(JSON.stringify(doc))
 }
 
+/** A document's JSON text as the engine reads it, refusing a lone surrogate, which UTF-8 cannot hold. */
+export function graphTextBytes(document: Uint8Array | string): Uint8Array {
+  if (typeof document !== 'string') {
+    return document
+  }
+  if (/\p{Cs}/u.test(document)) {
+    throw new GraphTextError('Document text: has a lone surrogate')
+  }
+  return new TextEncoder().encode(document)
+}
+
 function graphDocumentBytes(doc: unknown): Promise<Uint8Array> {
   return doc instanceof Uint8Array ? Promise.resolve(doc) : graphValueBytes(doc)
 }

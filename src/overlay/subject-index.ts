@@ -1,6 +1,7 @@
 import { lastAtMost } from '../util/arrays.js'
 import { MICRO_SBOM_SPEC, isMicroSBOMKind } from '../format/document.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
+import { GraphBudgetError } from '../graph/graph-errors.js'
 
 import type { MicroSBOMKind } from '../format/document.js'
 import type {
@@ -124,19 +125,6 @@ export function storeSubjectGraph(
       }
       return found
     },
-  }
-}
-
-export class GraphBudgetError extends Error {
-  constructor(
-    readonly budget: 'treeBudget' | 'itemBudget',
-    readonly limit: number,
-  ) {
-    super(
-      budget === 'treeBudget'
-        ? `The subject trees take more than the host's ${budget} of ${limit}`
-        : `The values as read hold more than the host's ${budget} of ${limit} items`,
-    )
   }
 }
 

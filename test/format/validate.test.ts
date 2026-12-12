@@ -260,6 +260,13 @@ describe('validateMicroSBOM', () => {
     expect(await w2(flaggedModule)).toEqual(['W2: dependency 0 is unresolved only as a package dependency'])
   })
 
+  it('refuses text with a lone surrogate, which UTF-8 cannot hold', async () => {
+    const text = JSON.stringify(microSBOMDoc(reactorRecords())).replace('"micro-sbom"', '"micro-sbom\ud800"')
+    const validated = validateMicroSBOM(text, MICRO_SBOM_OVERLAYS)
+    await expect(validated).rejects.toThrow(GraphTextError)
+    await expect(validated).rejects.toThrow('Document text: has a lone surrogate')
+  })
+
   it('reports a document that is no object as W0', async () => {
     for (const parsed of [JSON.parse('[]'), JSON.parse('null'), 'micro-sbom']) {
       expect(await validateMicroSBOM(JSON.stringify(parsed), MICRO_SBOM_OVERLAYS)).toEqual([

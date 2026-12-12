@@ -20,7 +20,7 @@ import {
   graphItemBudget,
   graphRecordPosition,
 } from '../../src/overlay/overlay-records.js'
-import { GraphBudgetError } from '../../src/overlay/subject-index.js'
+import { GraphBudgetError } from '../../src/graph/graph-errors.js'
 import { GraphOverlayError } from '../../src/overlay/overlay-forms.js'
 import { MicroSBOMOverlays, composeMicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
