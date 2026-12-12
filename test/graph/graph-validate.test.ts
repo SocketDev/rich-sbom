@@ -197,7 +197,7 @@ function mutate(doc: Doc, next: Random): void {
 
 // The rules the random edits break, so that a generator breaking fewer fails.
 const REACHED: readonly string[] = [
-  'A0', 'A1', 'A10', 'A11', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'E3', 'E5', 'W0', 'W1', 'W10', 'W11', 'W12', 'W14', 'W2', 'W3', 'W3b', 'W3c', 'W3d', 'W4', 'W5', 'W6', 'W7', 'W8',
+  'A0', 'A1', 'A10', 'A11', 'A13', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'E3', 'E5', 'W0', 'W1', 'W10', 'W11', 'W12', 'W14', 'W2', 'W3', 'W3b', 'W3c', 'W3d', 'W4', 'W5', 'W6', 'W7', 'W8',
 ]
 
 describe('the core rules', () => {

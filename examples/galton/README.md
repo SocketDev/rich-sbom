@@ -23,7 +23,7 @@ Then open http://127.0.0.1:4962/; `--port` picks another.
 | `shortest 3 (paths(strike, nodes(bolt), nodes(cell, name = $bin)))` | a bin's first three paths, drawn on the board |
 
 - Counts past 2^53 come back as bigints, sent as decimal strings.
-- `count` costs a pass over the board per bin, so its steps grow with the cube of the rows.
+- `count` counts every bin in one pass over the board.
 
 ## Tile
 

@@ -44,4 +44,4 @@ lines = paths(descent, named(person, id, $person), named(person, id, $ancestor))
 ```
 
 - `count` counts every line to each ancestor within the rings shown, however long the line.
-- `count` takes time linear in the graph per target (query language §4.4), so the page asks only for the ancestors the fan shows.
+- `count` counts the lines to every ancestor in one pass over the centre's graph (query language §4.4).

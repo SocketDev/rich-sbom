@@ -11,12 +11,12 @@ import { lockfileDocument } from './test-corpus-documents.js'
 import { lockfileCorpusFiles } from './test-corpus-lockfile.js'
 import { FAILUREACCESS, example, exampleDoc } from './test-domain.js'
 import { type Generated, formatFiles } from './test-corpus-format.js'
-import { chainedPaths } from './test-paths-reference.js'
+import { chainedPaths, referencePaths } from './test-paths-reference.js'
 import { corpusCount, referenceAnswer } from './test-query-reference.js'
 import { type SubjectKind, type SubjectPath, SUBJECT_KINDS, referenceSubjects } from './test-subjects-reference.js'
 import { laidOut, nodeListOf } from './test-record-list.js'
 import { dependencyLayers, identity, memberLayers, microSBOMOf, shortBesideLong } from './test-utils.js'
-import { fieldsAt } from './test-walk-reference.js'
+import { fieldsAt, routeWalk } from './test-walk-reference.js'
 import { specSource } from './test-spec-source.js'
 import { child, engineDescription } from './test-spec-corpus.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
@@ -149,6 +149,30 @@ function flaggedExample(): unknown[] {
     [14, { unresolved: true, incomplete: true }],
   ])
   return doc.map((record, at) => (flags.has(at) ? { ...fieldsAt(doc, at), ...flags.get(at) } : record))
+}
+
+// Targets on paths to other targets, a cycle, and members crossing into each other's groups.
+function crossedCycles(): unknown[] {
+  return [
+    { type: 'package', id: 't@1' },
+    { type: 'package', id: 'u@1' },
+    { type: 'package', id: 'c0@1' },
+    { type: 'package', id: 'c1@1' },
+    { type: 'package', id: 'p@1' },
+    { type: 'dependency', package: 0 },
+    { type: 'dependency', package: 1, dependsOn: [5] },
+    { type: 'dependency', package: 2, dependsOn: [8, 5] },
+    { type: 'dependency', package: 3, dependsOn: [7, 6] },
+    { type: 'dependency', package: 4, dependsOn: [6, 7] },
+    { type: 'dependency', member: 15 },
+    { type: 'dependency', member: 14 },
+    { type: 'dependencyGroup', name: 'main', direct: [9, 10] },
+    { type: 'dependencyGroup', name: 'main', direct: [7, 9, 11] },
+    { type: 'member', key: 'a', dependencyGroups: [12] },
+    { type: 'member', key: 'b', dependencyGroups: [13] },
+    { type: 'workspace', root: 14, members: [14, 15] },
+    { type: 'producer', tool: 't', workspaces: [16] },
+  ]
 }
 
 // a's test group and c's only group are unresolved and list nothing (W5); b's group reaches an unresolved q.
@@ -386,6 +410,9 @@ function operatorCases(cases: Cases, first: string, second = first): void {
     const other = Q.paths('group', groups, dependenciesOf(named(second)), cross)
     cases.reference(`paths/${label}/count-other`, other.count())
     cases.reference(`paths/${label}/through-targets`, Q.paths('group', groups, Q.nodes('dependency'), cross).count())
+    const everySource = cross ? groups.union(members) : groups
+    cases.reference(`paths/${label}/every-source-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).count())
+    cases.reference(`paths/${label}/all-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).all())
     cases.reference(`paths/${label}/no-targets`, Q.paths('group', groups, dependenciesOf(named('nothing')), cross).count())
 
     cases.reference(`why/${label}/k1`, Q.why(packages, 1, { ...(cross ? { cross } : {}), total: true }))
@@ -678,6 +705,26 @@ function layerCases(cases: Cases, doc: readonly unknown[], layers: number): void
     value: { sort: 'count', counts: [{ source: group, target, count }] },
     problems: [],
   })
+  // A dependency of layer l, numbered from the top, is reached by 2^l paths.
+  const every = [
+    ...Array.from({ length: layers }, (_, layer) => {
+      const paths = corpusCount(2n ** BigInt(layer))
+      const below = layers - 1 - layer
+      return [dependencyOf(`a${below}@1`), dependencyOf(`b${below}@1`)].map(node => ({ source: group, target: node, count: paths }))
+    }).flat(),
+    { source: group, target, count },
+  ].sort((a, b) => a.target - b.target)
+  cases.add('count-every-target', 'construction', Q.paths('group', groups, Q.nodes('dependency')).count(), {
+    ok: true,
+    value: { sort: 'count', counts: every },
+    problems: [],
+  })
+  const member = at(fields => fields['type'] === 'member')
+  cases.add('count-every-source', 'construction', Q.paths('group', groups.union(members), dependenciesOf(x), 'all').count(), {
+    ok: true,
+    value: { sort: 'count', counts: [group, member].sort((a, b) => a - b).map(source => ({ source, target, count })) },
+    problems: [],
+  })
   cases.add('why-total', 'construction', Q.why(x, 1, { total: true }), {
     ok: true,
     value: { sort: 'why', listings: [{ package: at(fields => fields['id'] === 'x@1'), ...chained, total: count }] },
@@ -688,6 +735,62 @@ function layerCases(cases: Cases, doc: readonly unknown[], layers: number): void
     value: { sort: 'shortest', listings: [{ source: group, target, ...chained }] },
     problems: [],
   })
+}
+
+// Stops 6 and 7 form a cycle; route 11's detour joins its start's two next stops, so it reaches
+// stop 7 by two edges; stop 5 crosses into the region, which enters route 11 again.
+function parallelAtlas(): unknown[] {
+  return [
+    { type: 'place', code: 'A' },
+    { type: 'place', code: 'B' },
+    { type: 'place', code: 'C' },
+    { type: 'place', code: 'D' },
+    { type: 'stop', place: 1 },
+    { type: 'stop', region: 14, next: [4] },
+    { type: 'stop', place: 3, next: [4, 7] },
+    { type: 'stop', place: 2, next: [5, 6] },
+    { type: 'stop', place: 1, next: [6] },
+    { type: 'stop', place: 0, next: [7, 8] },
+    { type: 'detour', skip: 8, take: 7 },
+    { type: 'route', label: 'main', starts: [9], detours: [10] },
+    { type: 'route', label: 'main', starts: [6] },
+    { type: 'route', label: 'alt', starts: [8, 4] },
+    { type: 'region', name: 'north', routes: [11, 12, 13] },
+    { type: 'map', title: 't', regions: [14] },
+  ]
+}
+
+// Counts over many sources and targets at once, from the brute-force search.
+function atlasCountCases(cases: Cases): void {
+  const doc = cases.document.doc
+  const of = (test: (fields: Fields) => boolean) => doc.flatMap((_, at) => (test(fieldsAt(doc, at)) ? [at] : []))
+  const stops = of(fields => fields['type'] === 'stop')
+  const routes = of(fields => fields['type'] === 'route')
+  const regions = of(fields => fields['type'] === 'region')
+  const atB = of(fields => fields['type'] === 'stop' && fields['place'] === 1)
+  for (const cross of CROSSINGS) {
+    const label = crossName(cross)
+    const counted = (name: string, sources: NodesExpr, from: readonly number[], targets: NodesExpr, to: readonly number[]) => {
+      const paths = referencePaths(routeWalk(doc), from, to, cross, () => false)
+      const counts = from.flatMap(source => {
+        const found = paths.counts(source, 200_000)
+        if (!found) {
+          throw new Error(`${cases.document.name}/${name}: the reference gave up`)
+        }
+        return [...found].sort(([a], [b]) => a - b).map(([target, count]) => ({ source, target, count: corpusCount(count) }))
+      })
+      cases.add(`count/${label}/${name}`, 'reference', Q.paths('route', sources, targets, cross).count(), {
+        ok: true,
+        value: { sort: 'count', counts },
+        problems: [],
+      })
+    }
+    const sources = cross ? Q.nodes('route').union(Q.nodes('region')) : Q.nodes('route')
+    const from = cross ? [...routes, ...regions] : routes
+    counted('every-source-every-target', sources, from, Q.nodes('stop'), stops)
+    counted('one-source-every-target', Q.nodes('route', 'label', 'alt'), routes.filter(at => fieldsAt(doc, at)['label'] === 'alt'), Q.nodes('stop'), stops)
+    counted('every-source-one-place', sources, from, Q.nodes('place', 'code', 'B').listers('at', 'stop'), atB)
+  }
 }
 
 function budgetCases(cases: Cases, layers: number): void {
@@ -765,6 +868,9 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   const atlasCases = new Cases(document('atlas', atlas(), true), 'atlas')
   domainOnAtlas(atlasCases)
   suite('refusals', atlasCases.lines)
+  const parallel = new Cases(document('atlas-parallel', parallelAtlas(), true), 'atlas')
+  atlasCountCases(parallel)
+  suite('counts', parallel.lines)
 
   const shape = (
     name: string,
@@ -782,6 +888,7 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   suite('shapes', shape('empty-unresolved-group', { doc: await rebuilt(emptyGroupDoc()) }, 0, 'p@1', 'q@1'))
   suite('shapes', shape('member-layers', { doc: await rebuilt(memberLayers(3)) }, 0, 'x@1', undefined, true))
   suite('shapes', shape('short-beside-long', { doc: await rebuilt(shortBesideLong(3, 4)) }, 0, 't0@1', 'c0@1'))
+  suite('shapes', shape('crossed-cycles', { doc: await rebuilt(crossedCycles()) }, 0, 't@1', 'u@1'))
   const bigDoc = await rebuilt(dependencyLayers(70))
   const big = new Cases(document('layers-70', bigDoc))
   layerCases(big, bigDoc, 70)

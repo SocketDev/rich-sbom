@@ -192,7 +192,7 @@ The **graph** of `s` is the states and edges on some walk from a root state of `
 
 | Selector | Partition | Answer per partition | Cost |
 |---|---|---|---|
-| `count` | `(s, t)` | the number of paths, exact | linear in the graph per target |
+| `count` | `(s, t)` | the number of paths, exact | linear in the graph once, then in each source's graph or in the states with a path to each target, for whichever of the sources and targets with a path are fewer |
 | `shortest k` | `(s, t)` | the first `k` paths in path order | bounded before listing (§6) |
 | `all` | `(s, t)` | every path, as places, and their exact count (§6) | as `count`, then linear in its canonical routes (§4.5) and places |
 | `reaches` | `s` | whether any path exists, and the caveat from `s` (§7) | linear |
@@ -207,7 +207,7 @@ A path is **condensed** when, in each strongly connected component of the graph 
 
 - Condensed paths are simple, since a simple path visits each component in one run.
 - The first simple path in path order is condensed: swapping in a component's canonical route never makes a path later. So `shortest 1` is GQL's `ANY SHORTEST`, made deterministic.
-- The count from a component depends only on that component. Counts are a sum over the acyclic condensation, linear per target and exact at any size.
+- The count from a component depends only on that component, and so does the count into it from a source's root states. Counts are a sum over the acyclic condensation, forward from a source to every target at once or backward from a target to every source at once, and exact at any size.
 - Two paths differ when their edges differ (§1).
 
 ## 5. MicroSBOM

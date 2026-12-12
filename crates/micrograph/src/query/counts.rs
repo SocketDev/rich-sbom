@@ -15,7 +15,7 @@ pub enum Count {
     Big(BigUint),
 }
 
-fn limb_bytes(big: &BigUint) -> usize {
+pub(crate) fn limb_bytes(big: &BigUint) -> usize {
     big.bits().div_ceil(64) as usize * size_of::<u64>()
 }
 
@@ -35,39 +35,10 @@ impl Default for Count {
 }
 
 impl Count {
-    pub fn zero() -> Count {
-        Count::Small(0)
-    }
-
-    pub fn add(&self, other: &Count) -> Count {
-        if let (Count::Small(a), Count::Small(b)) = (self, other) {
-            let sum = a + b;
-            if sum <= MAX_SAFE_INTEGER {
-                return Count::Small(sum);
-            }
-        }
-        Count::Big(self.big() + other.big())
-    }
-
     pub fn big(&self) -> BigUint {
         match self {
             Count::Small(value) => BigUint::from(*value),
             Count::Big(value) => value.clone(),
-        }
-    }
-
-    /// Machine words, as B1 charges a count added.
-    pub fn words(&self) -> usize {
-        match self {
-            Count::Small(_) => 1,
-            Count::Big(big) => big.bits().div_ceil(64).max(1) as usize,
-        }
-    }
-
-    pub fn is_zero(&self) -> bool {
-        match self {
-            Count::Small(value) => *value == 0,
-            Count::Big(value) => value.bits() == 0,
         }
     }
 }
@@ -89,7 +60,7 @@ pub struct Counts {
     within: usize,
 }
 
-const BIG: u64 = 1 << 63;
+pub(crate) const BIG: u64 = 1 << 63;
 
 impl Counts {
     /// Adds `count`, its room and its limbs counted on `held`, a promoted
@@ -150,18 +121,7 @@ pub fn affords(work: &Work, steps: &BigUint) -> bool {
 mod tests {
     use num_bigint::BigUint;
 
-    use super::{Count, MAX_SAFE_INTEGER, sized};
-
-    #[test]
-    fn adds_as_doubles_while_exact() {
-        assert_eq!(Count::Small(2).add(&Count::Small(3)), Count::Small(5));
-        let edge = Count::Small(MAX_SAFE_INTEGER).add(&Count::Small(0));
-        assert_eq!(edge, Count::Small(MAX_SAFE_INTEGER));
-        let past = Count::Small(MAX_SAFE_INTEGER).add(&Count::Small(1));
-        assert!(matches!(past, Count::Big(_)));
-        assert_eq!(past.to_string(), "9007199254740992");
-        assert!(matches!(past.add(&Count::zero()), Count::Big(_)));
-    }
+    use super::sized;
 
     #[test]
     fn sizes_past_64_bits_by_their_power_of_two() {
