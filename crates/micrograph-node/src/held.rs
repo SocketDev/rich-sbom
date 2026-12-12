@@ -5,8 +5,9 @@ use napi::bindgen_prelude::{AsyncTask, Int32Array, Int32ArraySlice};
 use napi::{Env, Task};
 use napi_derive::napi;
 
-use micrograph::{Fail, Held, Pieces, Refusal, ValueId};
+use micrograph::{Fail, Held, Pieces, Refusal, ValueId, held_values};
 
+use crate::loaded::{self, NativeLoaded, nodes_at};
 use crate::overlay::{NativeRegistry, registries};
 use crate::store::{NativeNumbering, NativeStore, Shared, unbroken};
 use crate::{failed, invalid, locked, overlay_refused, thrown};
@@ -69,6 +70,82 @@ fn reading<T>(held: &NativeHeld, read: impl FnOnce(&mut Held) -> T) -> napi::Res
         .map_err(|cause| failed("overlay values", cause))
 }
 
+// Locks `from`'s store and `into`'s, one lock where they share one: two
+// stores in address order, so copies either way cannot wait on each other.
+fn two_stores<'a>(
+    into: &'a Shared,
+    from: &'a Shared,
+) -> (
+    std::sync::MutexGuard<'a, crate::store::Held>,
+    Option<std::sync::MutexGuard<'a, crate::store::Held>>,
+) {
+    if Arc::ptr_eq(into, from) {
+        (locked(into), None)
+    } else if Arc::as_ptr(into) < Arc::as_ptr(from) {
+        let store = locked(into);
+        (store, Some(locked(from)))
+    } else {
+        let other = locked(from);
+        (locked(into), Some(other))
+    }
+}
+
+// A change to the values that reads loaded overlays, both already locked;
+// a panic in it breaks both.
+fn changing_loaded<T>(
+    bound: &mut Bound,
+    loaded: &NativeLoaded,
+    read: &mut loaded::Bound,
+    change: impl FnOnce(&mut Held, &mut loaded::Bound) -> Result<T, Refusal>,
+) -> napi::Result<T> {
+    unbroken_values(bound)?;
+    let mut held_broken = false;
+    let changed = loaded.read_bound(read, |read| {
+        match panic::catch_unwind(AssertUnwindSafe(|| change(&mut bound.held, read))) {
+            Ok(changed) => changed,
+            Err(cause) => {
+                held_broken = true;
+                panic::resume_unwind(cause)
+            }
+        }
+    });
+    bound.broken |= held_broken;
+    changed
+}
+
+// Like `changing`, reading overlays loaded for the same store: the store's
+// lock, then the values', then the overlays'.
+fn with_loaded<T>(
+    held: &NativeHeld,
+    loaded: &NativeLoaded,
+    change: impl FnOnce(&mut Held, &micrograph::Store, &mut loaded::Bound) -> Result<T, Refusal>,
+) -> napi::Result<T> {
+    if !Arc::ptr_eq(&held.store, &loaded.store) {
+        return Err(invalid("The overlays were read for another store".into()));
+    }
+    let store = locked(&held.store);
+    unbroken(&store)?;
+    loaded.intact_in(&store, None)?;
+    let mut bound = locked(&held.bound);
+    let mut read = locked(&loaded.bound);
+    changing_loaded(&mut bound, loaded, &mut read, |held, read| {
+        change(held, &store.store, read)
+    })
+}
+
+/// The values of a `NativeHeld`, for a walk of loaded overlays to read.
+pub(crate) struct HeldValues(Arc<Mutex<Bound>>);
+
+impl HeldValues {
+    /// `read` on the values; a panic in it leaves them as they were.
+    pub(crate) fn reading<T>(&self, read: impl FnOnce(&Held) -> T) -> napi::Result<T> {
+        let bound = locked(&self.0);
+        unbroken_values(&bound)?;
+        panic::catch_unwind(AssertUnwindSafe(|| read(&bound.held)))
+            .map_err(|cause| failed("overlay values", cause))
+    }
+}
+
 fn json(held: &Held, values: Vec<ValueId>) -> Vec<serde_json::Value> {
     values
         .into_iter()
@@ -88,6 +165,16 @@ pub struct NativeHeldUnder {
 pub struct NativeHeldTexts {
     pub positions: Int32Array,
     pub texts: Vec<String>,
+}
+
+impl NativeHeld {
+    /// Its values, for a walk of overlays read for `store`.
+    pub(crate) fn values_of(&self, store: &Shared) -> napi::Result<HeldValues> {
+        if !Arc::ptr_eq(&self.store, store) {
+            return Err(invalid("The values are set on another store".into()));
+        }
+        Ok(HeldValues(self.bound.clone()))
+    }
 }
 
 #[napi]
@@ -274,16 +361,7 @@ impl NativeHeld {
         if Arc::ptr_eq(&self.bound, &from.bound) {
             return Err(invalid("Values copy into other values".into()));
         }
-        // Two stores lock in address order, so copies either way cannot wait on each other.
-        let (store, other) = if Arc::ptr_eq(&self.store, &from.store) {
-            (locked(&self.store), None)
-        } else if Arc::as_ptr(&self.store) < Arc::as_ptr(&from.store) {
-            let store = locked(&self.store);
-            (store, Some(locked(&from.store)))
-        } else {
-            let other = locked(&from.store);
-            (locked(&self.store), Some(other))
-        };
+        let (store, other) = two_stores(&self.store, &from.store);
         unbroken(&store)?;
         let from_store = other.as_deref().unwrap_or(&store);
         unbroken(from_store)?;
@@ -298,6 +376,132 @@ impl NativeHeld {
                 into as usize,
                 &nodes,
             )
+        })
+    }
+
+    /// Holds the loaded values of the subject `path` of `loaded`'s
+    /// `loaded_overlay` as values of `overlay`, unless it holds that subject
+    /// already; whether it did.
+    #[napi(catch_unwind)]
+    pub fn pull(
+        &self,
+        loaded: &NativeLoaded,
+        loaded_overlay: u32,
+        overlay: u32,
+        path: Int32ArraySlice<'_>,
+    ) -> napi::Result<bool> {
+        with_loaded(self, loaded, |held, store, bound| {
+            if held.holds(overlay as usize, &path) {
+                return Ok(false);
+            }
+            let Some(positions) = bound.positions(&path) else {
+                return Ok(false);
+            };
+            let Some(values) = bound.loaded.values(loaded_overlay as usize, &positions)? else {
+                return Ok(false);
+            };
+            held.adopt(
+                store,
+                overlay as usize,
+                &path,
+                &bound.loaded.values,
+                &values,
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// Like `pull`, for every subject of `loaded_overlay` it does not hold
+    /// yet, all or none; how many it pulled.
+    #[napi(catch_unwind)]
+    pub fn hold_loaded(
+        &self,
+        loaded: &NativeLoaded,
+        loaded_overlay: u32,
+        overlay: u32,
+    ) -> napi::Result<u32> {
+        with_loaded(self, loaded, |held, store, bound| {
+            let loaded::Bound {
+                loaded,
+                numbering,
+                spec,
+                ..
+            } = bound;
+            let repeatable = loaded.overlay_at(loaded_overlay as usize)?.repeatable;
+            let mut pulled = 0;
+            let mut nodes = Vec::new();
+            held.atomically(|held| {
+                loaded.each_at(loaded_overlay as usize, &mut |pool, path, value| {
+                    nodes_at(numbering, spec, path, &mut nodes)?;
+                    if !held.holds(overlay as usize, &nodes) {
+                        let values = held_values(repeatable, pool, &value);
+                        held.adopt(store, overlay as usize, &nodes, pool, values)?;
+                        pulled += 1;
+                    }
+                    Ok(())
+                })
+            })?;
+            Ok(pulled)
+        })
+    }
+
+    /// The values of `loaded`'s `loaded_overlay`, read for `from`'s store,
+    /// of subjects `from` does not hold in `from_overlay`, as values of
+    /// `into`, each node as `nodes` maps it; all or none.
+    #[napi(catch_unwind)]
+    pub fn copy_loaded(
+        &self,
+        from: &NativeHeld,
+        loaded: &NativeLoaded,
+        loaded_overlay: u32,
+        from_overlay: Option<u32>,
+        into: u32,
+        nodes: Int32Array,
+    ) -> napi::Result<()> {
+        if Arc::ptr_eq(&self.bound, &from.bound) {
+            return Err(invalid("Values copy into other values".into()));
+        }
+        if !Arc::ptr_eq(&from.store, &loaded.store) {
+            return Err(invalid("The overlays were read for another store".into()));
+        }
+        let (store, other) = two_stores(&self.store, &from.store);
+        unbroken(&store)?;
+        let from_store = other.as_deref().unwrap_or(&store);
+        loaded.intact_in(from_store, None)?;
+        let source = locked(&from.bound);
+        unbroken_values(&source)?;
+        let mut bound = locked(&self.bound);
+        let mut read = locked(&loaded.bound);
+        changing_loaded(&mut bound, loaded, &mut read, |held, bound| {
+            let loaded::Bound {
+                loaded,
+                numbering,
+                spec,
+                ..
+            } = bound;
+            let repeatable = loaded.overlay_at(loaded_overlay as usize)?.repeatable;
+            let (mut read_nodes, mut path) = (Vec::new(), Vec::new());
+            held.atomically(|held| {
+                loaded.each_at(loaded_overlay as usize, &mut |pool, positions, value| {
+                    nodes_at(numbering, spec, positions, &mut read_nodes)?;
+                    if from_overlay.is_some_and(|at| source.held.holds(at as usize, &read_nodes)) {
+                        return Ok(());
+                    }
+                    path.clear();
+                    for &node in &read_nodes {
+                        match nodes.get(node as usize) {
+                            Some(&mapped) if mapped >= 0 => path.push(mapped),
+                            _ => {
+                                return Err(
+                                    Fail::Error(format!("Node {node} is not reached")).into()
+                                );
+                            }
+                        }
+                    }
+                    let values = held_values(repeatable, pool, &value);
+                    held.adopt(&store.store, into as usize, &path, pool, values)
+                })
+            })
         })
     }
 

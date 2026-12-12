@@ -803,6 +803,11 @@ impl Loaded {
         self.overlays.iter().find(|overlay| overlay.key == key)
     }
 
+    /// The dependencies loading and lookups since have read (`TreeMeter`).
+    pub fn tree_reads(&self) -> f64 {
+        self.trees.meter.used
+    }
+
     /// The index in `overlays` of the overlay `key` names.
     pub fn index(&self, key: &str) -> Option<usize> {
         self.overlays.iter().position(|overlay| overlay.key == key)

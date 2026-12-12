@@ -439,9 +439,10 @@ impl NativeStore {
             let spec = prefix.shared_spec().clone();
             drop(prefix);
             panic::catch_unwind(AssertUnwindSafe(|| {
-                NativeEngine::of(
+                NativeEngine::numbered(
                     spec,
                     records,
+                    numbering,
                     has_overlays,
                     unresolved_overlays,
                     unresolved_kinds,

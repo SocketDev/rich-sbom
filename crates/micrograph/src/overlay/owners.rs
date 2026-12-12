@@ -299,6 +299,11 @@ impl Owners {
         self.positions.entry(key.to_string()).or_insert(at);
     }
 
+    /// The declaration index `read_at` gave `key`.
+    pub fn position(&self, key: &str) -> Option<usize> {
+        self.positions.get(key).copied()
+    }
+
     fn other_key(&mut self, name: &str) -> String {
         let key = format!("{name}#{}", self.others);
         self.others += 1;

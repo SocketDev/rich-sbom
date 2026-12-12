@@ -21,7 +21,7 @@ use serde::Deserialize;
 mod store;
 
 use micrograph::{
-    Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Ledger, Limits, Meter, Node,
+    Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Ledger, Limits, Meter, Node, Numbering,
     OverlayValues, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Refusal, Rule,
     RunOptions, Spec, SubjectSet, Universe, Unknown, UnknownParts, compile, core_problems,
     js_number, read_optional_number,
@@ -307,11 +307,19 @@ pub struct NativeCompiled {
 #[napi]
 pub struct NativeEngine {
     spec: Arc<Spec>,
+    positions: Positions,
     overlays: Mutex<Overlays>,
     default_memory_limit: f64,
     default_cache_limit: f64,
     ledger: Arc<Ledger>,
     engine: Arc<Mutex<Engine>>,
+}
+
+// What a position names: the node a store's numbering puts there, or the
+// record of a document's text, whose blocks have these counts by kind.
+enum Positions {
+    Numbered(Arc<Numbering>),
+    Read(Vec<usize>),
 }
 
 fn starts_cover(starts: &[u32], values: usize) -> bool {
@@ -340,18 +348,42 @@ impl NativeEngine {
     ) -> napi::Result<Self> {
         let spec = spec.spec.clone();
         let records = Arc::new(Records::parse(&spec, &document).map_err(thrown)?);
+        let mut counts = vec![0; spec.kinds.len()];
+        for at in 0..records.size as i32 {
+            counts[records.kind_of(at) as usize] += 1;
+        }
         NativeEngine::of(
             spec,
             records,
+            Positions::Read(counts),
             has_overlays,
             unresolved_overlays,
             unresolved_kinds,
         )
     }
 
-    pub(crate) fn of(
+    pub(crate) fn numbered(
         spec: Arc<Spec>,
         records: Arc<Records>,
+        numbering: Arc<Numbering>,
+        has_overlays: bool,
+        unresolved_overlays: Vec<String>,
+        unresolved_kinds: HashMap<String, String>,
+    ) -> napi::Result<Self> {
+        NativeEngine::of(
+            spec,
+            records,
+            Positions::Numbered(numbering),
+            has_overlays,
+            unresolved_overlays,
+            unresolved_kinds,
+        )
+    }
+
+    fn of(
+        spec: Arc<Spec>,
+        records: Arc<Records>,
+        positions: Positions,
         has_overlays: bool,
         unresolved_overlays: Vec<String>,
         unresolved_kinds: HashMap<String, String>,
@@ -367,6 +399,7 @@ impl NativeEngine {
         overlays.kinds.extend(unresolved_kinds);
         Ok(NativeEngine {
             spec,
+            positions,
             overlays: Mutex::new(overlays),
             default_memory_limit: engine.default_memory_limit(),
             default_cache_limit: engine.ledger().limit(),
@@ -409,12 +442,39 @@ impl NativeEngine {
         locked(&self.overlays).revision = revision;
     }
 
-    /// One overlay's values as read from a document.
+    /// One overlay's values as read from a document; refuses those of
+    /// another overlay, or numbered apart from its own positions: another
+    /// numbering than its store's, or for an engine of a document's text,
+    /// one whose blocks' counts differ, the only check its records allow.
     #[napi]
-    pub fn overlay_values_of(&self, name: String, values: &loaded::NativeOverlayValues) {
+    pub fn overlay_values_of(
+        &self,
+        name: String,
+        values: &loaded::NativeOverlayValues,
+    ) -> napi::Result<()> {
+        if values.key != name {
+            return Err(invalid(format!(
+                "The values are of {}, not {name}",
+                values.key
+            )));
+        }
+        let numbered = &values.numbering;
+        let same = match &self.positions {
+            Positions::Numbered(numbering) => Arc::ptr_eq(numbering, numbered),
+            Positions::Read(counts) => counts
+                .iter()
+                .enumerate()
+                .all(|(kind, &count)| numbered.tables.get(kind).map(Vec::len) == Some(count)),
+        };
+        if !same {
+            return Err(invalid(format!(
+                "The values of {name} are numbered apart from the engine's positions"
+            )));
+        }
         locked(&self.overlays)
             .values
             .insert(name, values.values.clone());
+        Ok(())
     }
 
     /// One overlay's subject paths and canonical value texts, in the host's order.

@@ -343,9 +343,9 @@ impl Held {
         self.hold_all(overlay, path, &copied)
     }
 
-    // Runs `change` in a batch of its own, so a refusal keeps none of it; or,
-    // inside an open batch, leaves undoing it to that batch's roll-back.
-    fn atomically(&mut self, change: impl FnOnce(&mut Held) -> Read<()>) -> Read<()> {
+    /// Runs `change` in a batch of its own, so a refusal keeps none of it; or,
+    /// inside an open batch, leaves undoing it to that batch's roll-back.
+    pub fn atomically(&mut self, change: impl FnOnce(&mut Held) -> Read<()>) -> Read<()> {
         if self.batch.is_some() {
             return change(self);
         }
