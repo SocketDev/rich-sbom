@@ -947,6 +947,11 @@ impl<T: HeapBytes> Counted<T> {
     pub fn into_inner(self) -> T {
         self.value
     }
+
+    /// The value and the ticket that still counts it.
+    pub fn into_parts(self) -> (T, Ticket) {
+        (self.value, self.ticket)
+    }
 }
 
 impl<T: HeapBytes> Counted<Vec<T>> {

@@ -560,17 +560,22 @@ impl Engine {
         self.overlays = overlays;
         let mut work = Work::new("query", &options.meter);
         let caveat = Caveat::new(&work);
+        let values = work.ticket();
         let mut evaluation = Evaluation {
             engine: self,
             params: &options.params,
             work: &mut work,
             caveat,
+            values,
         };
         let mut outcome = options
             .meter
             .checked()
             .and_then(|()| evaluation.evaluate(node, plan, &options.limits))
-            .and_then(|value| Counted::new(value, evaluation.work));
+            .and_then(|value| {
+                evaluation.values.shrink(0);
+                Counted::new(value, evaluation.work)
+            });
         let caveat = evaluation.caveat;
         let (unresolved, incomplete, mut held) = caveat.split(self);
         let bytes = unresolved.heap_bytes() + incomplete.heap_bytes();
@@ -901,10 +906,13 @@ enum Source {
     Above,
 }
 
+// `values` counts the values operators hand on until the run ends, so none
+// is uncounted while it lives.
 struct Scope<'a> {
     params: &'a Params,
     work: &'a mut Work,
     caveat: &'a mut Caveat,
+    values: &'a mut Ticket,
 }
 
 struct Evaluation<'a> {
@@ -912,6 +920,7 @@ struct Evaluation<'a> {
     params: &'a Params,
     work: &'a mut Work,
     caveat: Caveat,
+    values: Ticket,
 }
 
 /// The unresolved nodes the search passed, each of which may hide matches,
@@ -1000,6 +1009,7 @@ impl Evaluation<'_> {
                 params: self.params,
                 work: self.work,
                 caveat: &mut self.caveat,
+                values: &mut self.values,
             },
         )
     }
@@ -1592,9 +1602,9 @@ impl Scope<'_> {
             named.extend(packages.len(), packages)?;
         }
         charge_sort(named.len(), self.work)?;
-        Ok(Value::Nodes(Nodes::plain(sorted_unique(
-            named.into_inner(),
-        ))))
+        let (named, held) = named.into_parts();
+        self.values.join(held);
+        Ok(Value::Nodes(Nodes::plain(sorted_unique(named))))
     }
 
     // §5's paths from `sources` to every package's dependencies, given per package to `then`.
@@ -1879,7 +1889,9 @@ impl Scope<'_> {
                 .map(|(&node, _)| node),
             self.work,
         )?
-        .into_inner();
+        .into_parts();
+        self.values.join(covered.1);
+        let covered = covered.0;
         let above = input.universe.clone();
         let universe = Universe {
             key: format!(
@@ -2026,7 +2038,9 @@ impl Scope<'_> {
                     listers.dedup();
                     Ok(())
                 })?;
-                Arc::new(listers.into_inner())
+                let (listers, held) = listers.into_parts();
+                self.values.join(held);
+                Arc::new(listers)
             }
             _ => ends,
         };
@@ -2429,7 +2443,8 @@ impl Scope<'_> {
         }
         if !set.complemented {
             self.work.step(ends.cost())?;
-            let (sorted, _sorted) = ends.sorted()?;
+            let (sorted, held) = ends.sorted()?;
+            self.values.join(held);
             return Ok(Nodes {
                 nodes: Arc::new(sorted),
                 complemented: false,
@@ -2457,7 +2472,9 @@ impl Scope<'_> {
                 .map(|(node, _)| node),
             self.work,
         )?
-        .into_inner();
+        .into_parts();
+        self.values.join(covered.1);
+        let covered = covered.0;
         Ok(Nodes {
             nodes: Arc::new(covered),
             complemented: true,
@@ -2744,9 +2761,9 @@ impl Scope<'_> {
             self.work,
         )?;
         charge_sort(found.len(), self.work)?;
-        Ok(Value::Nodes(Nodes::plain(sorted_unique(
-            found.into_inner(),
-        ))))
+        let (found, held) = found.into_parts();
+        self.values.join(held);
+        Ok(Value::Nodes(Nodes::plain(sorted_unique(found))))
     }
 
     fn rewrites(
@@ -3580,10 +3597,12 @@ mod tests {
                 }
                 let half = half.done(&mut engine.space, &mut work).expect("set");
                 let (mut under, mut passed) = (Caveat::new(&work), Caveat::new(&work));
+                let mut values = work.ticket();
                 Scope {
                     params: &params,
                     work: &mut work,
                     caveat: &mut under,
+                    values: &mut values,
                 }
                 .under(&mut engine, &half, &from.name)
                 .expect("under");
@@ -3591,6 +3610,7 @@ mod tests {
                     params: &params,
                     work: &mut work,
                     caveat: &mut passed,
+                    values: &mut values,
                 }
                 .passed_under(&mut engine, &half, &from.name)
                 .expect("passed");

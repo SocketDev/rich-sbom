@@ -92,7 +92,8 @@ pub struct Counts {
 const BIG: u64 = 1 << 63;
 
 impl Counts {
-    /// Adds `count`, its room counted on `held` before it is made.
+    /// Adds `count`, its room and its limbs counted on `held`, a promoted
+    /// count's before it is made.
     pub fn push(&mut self, count: Count, held: &mut Ticket) -> Done<()> {
         held.room(&mut self.words, 1)?;
         let big = match count {
@@ -104,7 +105,10 @@ impl Counts {
                 held.add(size_of::<u64>())?;
                 BigUint::from(small)
             }
-            Count::Big(big) => big,
+            Count::Big(big) => {
+                held.add(limb_bytes(&big))?;
+                big
+            }
         };
         held.room(&mut self.big, 1)?;
         self.within += limb_bytes(&big);
