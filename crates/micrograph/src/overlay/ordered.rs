@@ -78,24 +78,33 @@ impl Json {
                 }
                 out.push(']');
             }
-            Json::Object(members) => {
-                let mut listed: Vec<&(String, Json)> = members.iter().collect();
-                if sorted {
-                    listed.sort_by(|(x, _), (y, _)| compare_code_units(x, y));
-                }
-                out.push('{');
-                for (at, (name, member)) in listed.into_iter().enumerate() {
-                    if at > 0 {
-                        out.push(',');
-                    }
-                    write_string(name, out);
-                    out.push(':');
-                    member.write(out, sorted);
-                }
-                out.push('}');
-            }
+            Json::Object(members) => write_object(members, out, sorted),
         }
     }
+}
+
+/// The canonical JSON (§6) of an object of `members`.
+pub fn canonical_object(members: &[(String, Json)]) -> String {
+    let mut out = String::new();
+    write_object(members, &mut out, true);
+    out
+}
+
+fn write_object(members: &[(String, Json)], out: &mut String, sorted: bool) {
+    let mut listed: Vec<&(String, Json)> = members.iter().collect();
+    if sorted {
+        listed.sort_by(|(x, _), (y, _)| compare_code_units(x, y));
+    }
+    out.push('{');
+    for (at, (name, member)) in listed.into_iter().enumerate() {
+        if at > 0 {
+            out.push(',');
+        }
+        write_string(name, out);
+        out.push(':');
+        member.write(out, sorted);
+    }
+    out.push('}');
 }
 
 impl<'de> Deserialize<'de> for Json {

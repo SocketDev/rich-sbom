@@ -1,6 +1,11 @@
 import { canonicalJson, canonicalJsonOfTexts, compareCodeUnits, jsonString } from '../util/canonical-json.js'
 import { MICRO_SBOM_SPEC, isObject, isPosition } from '../format/document.js'
-import { graphDocument, refuseGraphText } from '../graph/graph-builder.js'
+import {
+  addUnknownParts,
+  graphDocument,
+  graphUnknownRefusal,
+  refuseGraphText,
+} from '../graph/graph-builder.js'
 import { graphLayout } from '../graph/graph-layout.js'
 import { rebindGraphOverlays } from '../graph/graph-rebind.js'
 import { FixedListIndex } from '../util/int-list-index.js'
@@ -58,6 +63,7 @@ import {
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
 import type { MicroSBOM } from '../format/document.js'
+import type { GraphRewriteOptions, GraphUnknownPart } from '../graph/graph-builder.js'
 import type { GraphLayout, GraphWrittenRecord } from '../graph/graph-layout.js'
 import type { GraphRebound } from '../graph/graph-rebind.js'
 import type { GraphRecordBlock, GraphSpec } from '../graph/graph-spec.js'
@@ -111,6 +117,9 @@ export type GraphOverlayStore = {
   documentNumbering(): Promise<GraphOverlayNumbering>
   records(): AsyncIterable<GraphWrittenRecord>
   refuse(rule: string, message: string): never
+  /** The node blocks and members it loaded that its spec does not know (E3). */
+  readonly unknown: GraphUnknownPart[]
+  readonly dropped: GraphUnknownPart[]
 }
 
 /** An overlay record as written, its members named by the spec. */
@@ -170,6 +179,8 @@ export type GraphOverlayDocument = {
   readonly declarations: ReadonlyMap<number, GraphDeclared>
   readonly scoped: Map<string, Record<string, unknown>[]>
   readonly chunks: GraphOverlayChunks
+  // The declarations and undeclared records it skips (E3).
+  readonly unknown: GraphUnknownPart[]
 }
 
 // A record's members by name, from their keys.
@@ -216,19 +227,53 @@ export function graphOverlayRecords(
       declarationRecords.set(at, declarationMembers(spec.declarations, record))
     }
   }
-  const declarations = readGraphDeclarations(
+  const { read: declarations, skipped } = readGraphDeclarations(
     declarationRecords,
     spec.subjects,
     owners.builtIns,
   )
+  const unknown: GraphUnknownPart[] = [...skipped].map(([at, { name }]) => ({ part: 'declaration', at, name }))
+  const unknownMembers = (block: GraphRecordBlock, records: Iterable<unknown>) => {
+    const keys = new Set(block.keys.values())
+    const listed = new Set<string>()
+    for (const record of records) {
+      if (!isObject(record)) {
+        continue
+      }
+      for (const key in record) {
+        if (!keys.has(key) && !listed.has(key)) {
+          listed.add(key)
+          unknown.push({ part: 'member', block: block.name, key })
+        }
+      }
+    }
+  }
+  unknownMembers(spec.declarations, Array.from(declarationRecords.values(), ({ unknown: members }) => members))
+  unknownMembers(spec.chunks, layout.chunks)
+  unknownMembers(spec.overlays, layout.overlays)
+  const undeclared = new Set<string>()
+  const namedSkipped = new Set<number>()
   const named = new Set<GraphDeclared>()
   const keyed = (where: string, name: string, declaration: unknown) => {
     if (declaration === undefined) {
       const slash = name.indexOf('/')
-      const owner = owners.builtInOf(slash < 0 ? name : name.slice(0, slash))
+      const written = slash < 0 ? name : name.slice(0, slash)
+      const owner = owners.builtInOf(written)
+      if (!owner && !undeclared.has(written)) {
+        undeclared.add(written)
+        unknown.push({ part: 'overlay', name: written })
+      }
       return owner && (owner.key === owner.name ? name : owner.key + name.slice(owner.name.length))
     }
     const position = isPosition(declaration) ? declaration : undefined
+    const skip = position === undefined ? undefined : skipped.get(position)
+    if (skip && position !== undefined) {
+      if (name !== skip.name && !name.startsWith(`${skip.name}/`)) {
+        throw new GraphOverlayError('O1', name, `has a record, ${where}, declared as ${skip.name}`)
+      }
+      namedSkipped.add(position)
+      return undefined
+    }
     const declared =
       position === undefined ? undefined : declarations.get(position)
     if (!declared || position === undefined) {
@@ -292,6 +337,18 @@ export function graphOverlayRecords(
       scoped.set(key, [members])
     }
   }
+  const skippedPending = [...namedSkipped]
+  for (let next = skippedPending.pop(); next !== undefined; next = skippedPending.pop()) {
+    for (const position of skipped.get(next)?.uses ?? []) {
+      const use = declarations.get(position)
+      if (skipped.has(position) && !namedSkipped.has(position)) {
+        namedSkipped.add(position)
+        skippedPending.push(position)
+      } else if (use) {
+        named.add(use)
+      }
+    }
+  }
   const pending = [...named]
   for (let next = pending.pop(); next; next = pending.pop()) {
     for (const use of next.uses) {
@@ -311,7 +368,12 @@ export function graphOverlayRecords(
       )
     }
   }
-  return { declarations, scoped, chunks }
+  for (const [at, { name }] of skipped) {
+    if (!namedSkipped.has(at)) {
+      throw new GraphOverlayError('O1', name, `has a declaration, ${at}, that no record or declaration names`)
+    }
+  }
+  return { declarations, scoped, chunks, unknown }
 }
 
 export type GraphRegisteredOverlay = {
@@ -1298,6 +1360,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   private readonly texts = new GraphValueTexts()
   private readonly sharing = new WeakMap<GraphOverlaySpec<unknown>, boolean>()
   private journal: Journal | undefined
+  private readonly readAround: GraphUnknownPart[] = []
 
   /** `builtIns`: the overlays every reader of the store's spec has, undeclared. */
   constructor(
@@ -1339,7 +1402,8 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     if ('rule' in layout) {
       return store.refuse(layout.rule, `${layout.rule}: ${layout.detail}`)
     }
-    const { scoped, chunks } = graphOverlayRecords(layout, owners)
+    const { scoped, chunks, unknown } = graphOverlayRecords(layout, owners)
+    this.readAround.push(...unknown)
     const graph = storeSubjectGraph(store, numbering)
     const index = new GraphSubjectIndex(
       graph,
@@ -1841,10 +1905,43 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     }
   }
 
+  /** What it holds that its spec and registry do not know (E3), which a rewrite would drop (E8). */
+  get unknown(): GraphUnknownPart[] {
+    return [...this.store.unknown, ...this.readAround]
+  }
+
+  /** What rewrites into it dropped. */
+  get dropped(): GraphUnknownPart[] {
+    return this.store.dropped
+  }
+
+  /** Refuses a rewrite that would drop what it read around (E8), unless `dropUnknown`; gives what it drops. */
+  dropping({ dropUnknown = false }: GraphRewriteOptions): GraphUnknownPart[] {
+    const rule = this.store.spec.rules.unknown
+    const refused = graphUnknownRefusal(rule, this.readAround)
+    if (!dropUnknown && refused !== undefined) {
+      this.store.refuse(rule, refused)
+    }
+    return [...this.readAround]
+  }
+
+  /** Refuses to write what would drop what it holds that its spec and registry do not know (E8). */
+  refuseUnknown(): void {
+    const rule = this.store.spec.rules.unknown
+    for (const parts of [this.store.unknown, this.readAround]) {
+      const refused = graphUnknownRefusal(rule, parts)
+      if (refused !== undefined) {
+        this.store.refuse(rule, refused)
+      }
+    }
+  }
+
   copyTo(
     target: GraphOverlays<GraphOverlayStore, Values>,
     nodeOf: (node: number) => number,
+    options: GraphRewriteOptions = {},
   ): void {
+    addUnknownParts(target.store.dropped, this.dropping(options))
     for (const name of this.keys) {
       const owner = this.ownerOf(name)
       const into = target.owners.adopt(owner)
@@ -1876,6 +1973,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     chunks: GraphOverlayRecord[]
     overlays: GraphOverlayRecord[]
   }> {
+    this.refuseUnknown()
     const { declarations, chunks, scoped } = await this.encoded()
     const spec = this.store.spec
     return {
@@ -1976,6 +2074,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   }
 
   async *records(): AsyncGenerator<GraphWrittenRecord> {
+    this.refuseUnknown()
     yield* this.store.records()
     const spec = this.store.spec
     const numbering = await this.store.numbering()
@@ -2292,14 +2391,16 @@ export class MicroSBOMOverlays<P, Values> extends GraphOverlays<
   }
 }
 
+/** Refuses parts holding what their spec or registry does not know (E8), unless `dropUnknown`; the result lists what it dropped. */
 export async function composeMicroSBOMOverlays<P, Values>(
   registry: GraphOverlayRegistry<Values>,
   idOf: (id: P) => string,
-  ...parts: MicroSBOMOverlays<P, Values>[]
+  parts: readonly MicroSBOMOverlays<P, Values>[],
+  options: GraphRewriteOptions = {},
 ): Promise<MicroSBOMOverlays<P, Values>> {
   const composed = new MicroSBOMOverlays(new MicroSBOMStore(idOf), registry)
   for (const part of parts) {
-    part.copyTo(composed, await composed.store.addStore(part.store))
+    part.copyTo(composed, await composed.store.addStore(part.store, options), options)
   }
   return composed
 }
@@ -2314,7 +2415,7 @@ export async function rebindMicroSBOMOverlays<P, Q, Values>(
   from: MicroSBOMOverlays<P, Values>,
   to: MicroSBOMOverlays<Q, Values>,
   cut: MicroSBOMCut,
-  options: GraphOverlayLoadOptions = {},
+  options: GraphOverlayLoadOptions & GraphRewriteOptions = {},
 ): Promise<MicroSBOMRebinding> {
   const numbering = await from.store.documentNumbering()
   const positionOf = (kind: 'workspace' | 'dependency', at: number) => {

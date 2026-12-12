@@ -13,7 +13,8 @@
     "lists": "A6",
     "blocks": "A7",
     "shared": "A8",
-    "reachable": "A9"
+    "reachable": "A9",
+    "unknown": "A14"
   },
   "kinds": [
     {

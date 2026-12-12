@@ -140,7 +140,9 @@ impl RecordWriter {
 
 impl Store {
     /// The micrograph's text (§3): its header, then each block's records in turn.
+    /// Refuses where it holds what its spec does not know (E8).
     pub fn document(&mut self) -> Done<String> {
+        self.refuse_unknown()?;
         let numbering = self.numbering(self.size())?;
         let writer = RecordWriter::new(self.spec());
         let spec = self.spec();

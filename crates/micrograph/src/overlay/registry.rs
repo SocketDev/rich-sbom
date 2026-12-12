@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::overlay::declarations::{DeclarationMembers, read_declarations};
+use crate::overlay::declarations::{DeclarationMembers, ReadDeclarations, read_declarations};
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{
     Type, TypeError, ValueType, fail, named_types, object, refuse_slash, same_type, shared_types,
@@ -115,8 +115,18 @@ impl Registry {
                 },
             ));
         }
-        let read = read_declarations(&members, subjects, &Registry::default())
-            .map_err(|error| TypeError(error.message()))?;
+        let ReadDeclarations { read, skipped } =
+            read_declarations(&members, subjects, &Registry::default())
+                .map_err(|error| TypeError(error.message()))?;
+        if let Some(skipped) = skipped.first() {
+            return fail(
+                "registry",
+                &format!(
+                    "has a declaration, {}, of a subject kind or type this reader does not know",
+                    skipped.at
+                ),
+            );
+        }
         let mut entries: Vec<(String, Declaration)> = Vec::new();
         for (_, declared, value) in read {
             let declaration = match &declared.subject {
@@ -405,7 +415,7 @@ mod tests {
             (
                 r#"[{"name":"x","subject":"nope","value":{"type":"true"}}]"#,
                 &[],
-                "no subject kind",
+                "of a subject kind or type this reader does not know",
             ),
         ] {
             let found = declared(records, unwritten).expect_err("refused");

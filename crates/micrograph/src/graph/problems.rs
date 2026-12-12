@@ -2,6 +2,7 @@ use crate::graph::document::{Document, NodeProblem, Problem, Read, read_document
 use crate::graph::layout::Layout;
 use crate::graph::nodes::{Alike, forward_break, list_break, node_breaks};
 use crate::graph::records::Records;
+use crate::graph::unknown::UnknownParts;
 use crate::graph::within::reached_within_breaks;
 use crate::spec::{Arity, Spec};
 use crate::util::interner::Symbol;
@@ -20,24 +21,43 @@ pub fn core_problems(spec: &Spec, json: &[u8]) -> Done<Vec<Problem>> {
 pub struct Core {
     pub problems: Vec<Problem>,
     pub graph: Option<(Layout, Records)>,
+    /// The blocks and members the spec does not know, where the layout holds.
+    pub unknown: UnknownParts,
+}
+
+/// What validating finds: the breaks, the parts the reader skips (E3),
+/// and the workspaces whose W13 it cannot judge for them.
+#[derive(Debug, Default)]
+pub struct Validation {
+    pub problems: Vec<Problem>,
+    pub unknown: UnknownParts,
+    pub unchecked: Vec<Problem>,
 }
 
 pub fn core_graph(spec: &Spec, json: &[u8]) -> Done<Core> {
-    let broken = |problems| {
-        Ok(Core {
-            problems,
-            graph: None,
-        })
-    };
     let Document {
-        layout,
+        mut layout,
         records,
         mut empty,
         mut problems,
         unscoped,
     } = match read_document(spec, json)? {
-        Read::Layout(problem) => return broken(vec![problem]),
+        Read::Layout(problem) => {
+            return Ok(Core {
+                problems: vec![problem],
+                graph: None,
+                unknown: UnknownParts::default(),
+            });
+        }
         Read::Records(document) => *document,
+    };
+    let unknown = std::mem::take(&mut layout.unknown);
+    let broken = |problems| {
+        Ok(Core {
+            problems,
+            graph: None,
+            unknown: unknown.clone(),
+        })
     };
     let placed = |problems: Vec<NodeProblem>| -> Vec<Problem> {
         problems
@@ -247,7 +267,11 @@ pub fn core_graph(spec: &Spec, json: &[u8]) -> Done<Core> {
     }
     let problems = placed(problems);
     let graph = problems.is_empty().then_some((layout, records));
-    Ok(Core { problems, graph })
+    Ok(Core {
+        problems,
+        graph,
+        unknown,
+    })
 }
 
 #[cfg(test)]

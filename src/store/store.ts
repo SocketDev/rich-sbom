@@ -18,6 +18,7 @@ import type {
   GraphBuilderBatch,
   GraphBuilderNumbering,
   GraphBuilderSpec,
+  GraphRewriteOptions,
 } from '../graph/graph-builder.js'
 import type { MicroSBOMNodeInput } from '../format/micro-sbom.generated.js'
 
@@ -34,6 +35,7 @@ const SPEC = MICRO_SBOM_SPEC
 const RECORD_RULES = [
   'E3',
   'E5',
+  'E8',
   'W0',
   'W1',
   'W2',
@@ -117,13 +119,15 @@ export class MicroSBOMStore<P> extends GraphBuilder<
   }
 }
 
+/** Refuses stores holding what the spec does not know (E8), unless `dropUnknown`; the result lists what it dropped. */
 export async function composeMicroSBOMs<P>(
   idOf: (id: P) => string,
-  ...stores: MicroSBOMStore<P>[]
+  stores: readonly MicroSBOMStore<P>[],
+  options: GraphRewriteOptions = {},
 ): Promise<MicroSBOMStore<P>> {
   const composed = new MicroSBOMStore(idOf)
   for (const store of stores) {
-    await composed.addStore(store)
+    await composed.addStore(store, options)
   }
   return composed
 }

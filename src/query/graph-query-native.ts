@@ -49,7 +49,23 @@ export type NativeRows = {
   readonly lists: Int32Array
 }
 
-export type NativeReached = { readonly nodes: Int32Array }
+export type NativeReached = { readonly nodes: Int32Array; readonly dropped: NativeUnknown[] }
+
+// `part` names which of the other members are given: `block` by `key`, `member` by `block` and
+// `key`, `overlay` by `name`, `declaration` by `at` and `name`.
+export type NativeUnknown = {
+  readonly part: string
+  readonly block?: string
+  readonly key?: string
+  readonly name?: string
+  readonly at?: number
+}
+
+export type NativeValidation = {
+  readonly problems: NativeProblem[]
+  readonly unknown: NativeUnknown[]
+  readonly unchecked: NativeProblem[]
+}
 
 // Records of one block, one per line; no block past the last.
 export type NativeRecordBatch = { readonly block?: string; readonly text: string }
@@ -68,9 +84,14 @@ export type NativeStore = {
   mark(): NativeMark
   rollBack(mark: NativeMark): void
   load(document: Uint8Array): Promise<NativeNumbering>
-  addDocument(document: Uint8Array): Promise<void>
-  // What the roots among the first `size` nodes reach; no later node joins them.
-  reached(size: number): Promise<NativeReached>
+  // Throws `record:<rule>` for a document holding node blocks or members the spec does not know,
+  // unless `dropUnknown`, which resolves to what it dropped.
+  addDocument(document: Uint8Array, dropUnknown: boolean): Promise<NativeUnknown[]>
+  // What the roots among the first `size` nodes reach; no later node joins them. Throws as
+  // `addDocument` does where the store holds what its spec does not know.
+  reached(size: number, dropUnknown: boolean): Promise<NativeReached>
+  // What of the document it loaded the spec does not know.
+  readonly unknown: NativeUnknown[]
   addStore(reached: NativeReached): Promise<Int32Array>
   numbering(size: number): Promise<NativeNumbering>
   documentNumbering(size: number): Promise<NativeNumbering>
@@ -284,7 +305,7 @@ export type GraphQueryNative = {
   // The spec's extensions past its own rules, as `coreProblemsOf` reads the text; a document that
   // breaks those gets their breaks alone. Neither the text nor the overlays' paths may change
   // until it settles.
-  extensionProblemsOf(spec: NativeSpec, document: Uint8Array, overlays: NativeOverlayPaths[]): Promise<NativeProblem[]>
+  extensionProblemsOf(spec: NativeSpec, document: Uint8Array, overlays: NativeOverlayPaths[]): Promise<NativeValidation>
   // A registry as a declaration block's JSON text (§8 Records), its records by their members'
   // names, and the overlays writers leave out. Throws `error:` for one the spec refuses.
   NativeRegistry: new (spec: NativeSpec, declarations: string, unwritten: string[]) => NativeRegistry
@@ -301,7 +322,7 @@ export type GraphQueryNative = {
     registry: NativeRegistry,
     builtIns: NativeRegistry,
     options: NativeValidateOptions,
-  ): Promise<NativeProblem[]>
+  ): Promise<NativeValidation>
   // The overlays a document's JSON text has records of. The text must not change until it
   // settles. Throws `text:` for text I-JSON refuses, `record:<rule>` for a broken header or
   // layout, `overlay:<rule>` with the overlay's name and detail as a JSON pair, and, at once,

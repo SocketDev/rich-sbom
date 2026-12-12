@@ -9,7 +9,14 @@ import { IntColumn } from '../util/int-column.js'
 import type { GraphForm, GraphKind, GraphSpec } from './graph-spec.js'
 import type { GraphWrittenRecord } from './graph-layout.js'
 import type { GraphRecordReader } from './graph-records.js'
-import type { NativeEngine, NativeMark, NativeNumbering, NativeReached, NativeStore } from '../query/graph-query-native.js'
+import type {
+  NativeEngine,
+  NativeMark,
+  NativeNumbering,
+  NativeReached,
+  NativeStore,
+  NativeUnknown,
+} from '../query/graph-query-native.js'
 
 // Edges are store nodes or, in a batch, refs it reserved.
 export type GraphBuilderInput = { readonly [member: string]: unknown }
@@ -80,6 +87,68 @@ export function graphInputKind(spec: GraphSpec, fields: GraphBuilderInput): Grap
 }
 
 export const CHUNK_SIZE = 1 << 16
+
+/** A part of a document its reader's spec does not know (E3), which a rewrite would drop (E8). */
+export type GraphUnknownPart =
+  | { readonly part: 'block'; readonly key: string }
+  | { readonly part: 'member'; readonly block: string; readonly key: string }
+  | { readonly part: 'overlay'; readonly name: string }
+  | { readonly part: 'declaration'; readonly at: number; readonly name: string }
+
+/** A rewrite refuses to drop what its reader does not know, unless `dropUnknown`. */
+export type GraphRewriteOptions = { readonly dropUnknown?: boolean }
+
+export function graphUnknownParts(native: readonly NativeUnknown[]): GraphUnknownPart[] {
+  return native.map(({ part, block, key, name, at }) => {
+    if (part === 'block' && key !== undefined) {
+      return { part, key }
+    }
+    if (part === 'member' && block !== undefined && key !== undefined) {
+      return { part, block, key }
+    }
+    if (part === 'overlay' && name !== undefined) {
+      return { part, name }
+    }
+    if (part === 'declaration' && at !== undefined && name !== undefined) {
+      return { part, at, name }
+    }
+    throw new Error(`The engine names an unknown part ${part} the types do not`)
+  })
+}
+
+function partText(part: GraphUnknownPart): string {
+  switch (part.part) {
+    case 'block':
+      return `block ${part.key}`
+    case 'member':
+      return `member ${part.key} of the ${part.block} block`
+    case 'overlay':
+      return `overlay ${part.name}`
+    case 'declaration':
+      return `declaration ${part.at}, of ${part.name}`
+  }
+}
+
+/** The refusal of a rewrite that would drop `parts` (E8), naming the first; none for none. */
+export function graphUnknownRefusal(rule: string, parts: readonly GraphUnknownPart[]): string | undefined {
+  const [first] = parts
+  if (first === undefined) {
+    return undefined
+  }
+  const more = parts.length > 1 ? ` and ${parts.length - 1} more` : ''
+  return `${rule}: the document holds ${partText(first)}${more}, which this reader does not know and a rewrite would drop`
+}
+
+export function addUnknownParts(into: GraphUnknownPart[], parts: readonly GraphUnknownPart[]): void {
+  const seen = new Set(into.map(each => JSON.stringify(each)))
+  for (const part of parts) {
+    const text = JSON.stringify(part)
+    if (!seen.has(text)) {
+      seen.add(text)
+      into.push(part)
+    }
+  }
+}
 
 /** A micrograph's text (§3): its header, then each block's records in turn. */
 export async function* documentChunks(
@@ -356,6 +425,8 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   private queue: Promise<unknown> = Promise.resolve()
   private numbered: Promise<GraphBuilderNumbering<Kind>> | undefined
   private documentNumbered: Promise<GraphBuilderNumbering<Kind>> | undefined
+  /** What adding documents and stores with `dropUnknown` dropped. */
+  readonly dropped: GraphUnknownPart[] = []
 
   constructor(
     readonly bound: GraphBuilderSpec<Kind, Stored>,
@@ -368,6 +439,11 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
 
   get size(): number {
     return this.held
+  }
+
+  /** The node blocks and members of the document it loaded that its spec does not know (E3), which a rewrite would drop (E8). */
+  get unknown(): GraphUnknownPart[] {
+    return graphUnknownParts(this.native.unknown)
   }
 
   kindOf(node: number): Kind {
@@ -547,18 +623,31 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
     })
   }
 
-  /** Unlike `load`, takes each block's records in any order. */
-  async addDocument(doc: unknown): Promise<void> {
+  /**
+   * Unlike `load`, takes each block's records in any order. Refuses a
+   * document holding node blocks or members its spec does not know (E8),
+   * unless `dropUnknown`; gives what it dropped.
+   */
+  async addDocument(doc: unknown, { dropUnknown = false }: GraphRewriteOptions = {}): Promise<GraphUnknownPart[]> {
     const bytes = await graphDocumentBytes(doc)
-    await this.exclusively('committing a batch', () => this.engine(this.native.addDocument(bytes)))
+    const dropped = graphUnknownParts(
+      await this.exclusively('committing a batch', () => this.engine(this.native.addDocument(bytes, dropUnknown))),
+    )
+    addUnknownParts(this.dropped, dropped)
+    return dropped
   }
 
-  async addStore(other: GraphBuilder<Kind, never, Stored>): Promise<(node: number) => number> {
+  /** Refuses a store holding what its spec does not know (E8), unless `dropUnknown`. */
+  async addStore(
+    other: GraphBuilder<Kind, never, Stored>,
+    { dropUnknown = false }: GraphRewriteOptions = {},
+  ): Promise<(node: number) => number> {
     if (other.spec !== this.spec) {
       throw new Error(`A store of ${other.spec.name} adds to no store of ${this.spec.name}`)
     }
-    const reached = await other.reached()
+    const reached = await other.reached(dropUnknown)
     const nodes = await this.exclusively('committing a batch', () => this.engine(this.native.addStore(reached)))
+    addUnknownParts(this.dropped, [...graphUnknownParts(reached.dropped), ...other.dropped])
     const local = new Int32Array(other.size).fill(-1)
     for (const [at, node] of reached.nodes.entries()) {
       local[node] = at
@@ -604,8 +693,8 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   }
 
   /** @internal */
-  reached(): Promise<NativeReached> {
-    return this.settled(() => this.engine(this.native.reached(this.size)))
+  reached(dropUnknown = false): Promise<NativeReached> {
+    return this.settled(() => this.engine(this.native.reached(this.size, dropUnknown)))
   }
 
   chunks(size = CHUNK_SIZE): AsyncGenerator<string> {

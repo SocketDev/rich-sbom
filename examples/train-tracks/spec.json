@@ -13,7 +13,8 @@
     "lists": "T6",
     "blocks": "T7",
     "shared": "T8",
-    "reachable": "T9"
+    "reachable": "T9",
+    "unknown": "T15"
   },
   "kinds": [
     {

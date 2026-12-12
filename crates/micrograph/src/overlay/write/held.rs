@@ -309,13 +309,17 @@ mod tests {
         held.set(&store, "environment", &[p, w], "{}")
             .expect("a value");
         let mark = store.mark();
-        store.add_document(other.as_bytes()).expect("a document");
+        store
+            .add_document(other.as_bytes(), false)
+            .expect("a document");
         store.roll_back(mark);
         held.document(&mut store)
             .expect("values a roll-back leaves alone");
         let before = store.size();
         let mark = store.mark();
-        store.add_document(other.as_bytes()).expect("a document");
+        store
+            .add_document(other.as_bytes(), false)
+            .expect("a document");
         let spec = store.shared_spec().clone();
         let added = |kind: &str| {
             (before..store.size())
@@ -329,7 +333,9 @@ mod tests {
         store.roll_back(mark);
         let rolled_back = "The store rolled back nodes overlay values name";
         assert!(refusal(held.document(&mut store).map(|_| ())).contains(rolled_back));
-        store.add_document(other.as_bytes()).expect("a document");
+        store
+            .add_document(other.as_bytes(), false)
+            .expect("a document");
         assert!(refusal(held.set(&store, "environment", &path, "{}")).contains(rolled_back));
         assert!(refusal(held.document(&mut store).map(|_| ())).contains(rolled_back));
     }

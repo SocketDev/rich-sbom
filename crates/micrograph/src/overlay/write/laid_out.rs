@@ -1,4 +1,4 @@
-use crate::overlay::error::Read;
+use crate::overlay::error::{Read, Refusal};
 use crate::overlay::json::Id;
 use crate::overlay::load::{Loaded, LoadedOverlay};
 use crate::overlay::registry::Declaration;
@@ -122,8 +122,12 @@ pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
         overlays,
         trees,
         values: pool,
+        unknown,
         ..
     } = loaded;
+    if let Some(refused) = unknown.refusal(&trees.spec().rules.unknown) {
+        return Err(Refusal::Fail(refused));
+    }
     let mut kinds = ByKind::new();
     let mut held = Vec::new();
     for owner in owners.all() {

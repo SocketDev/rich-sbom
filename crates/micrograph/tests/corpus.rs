@@ -12,8 +12,8 @@ use micrograph::encode::Handles;
 use micrograph::{
     Builder, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS, Limits, LoadOptions, Meter, Node,
     OverlayValues, Overlays, ParamValue, Params, Problem, RUN_CHUNK_BYTES, Records, Refusal,
-    Registry, RunOptions, Spec, Store, ValidateOptions, ValueId, compile, core_problems,
-    document_overlays, load_overlays, validate, write_loaded,
+    Registry, RunOptions, Spec, Store, Unknown, UnknownParts, ValidateOptions, ValueId, compile,
+    core_problems, document_overlays, load_overlays, validate, write_loaded,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -411,6 +411,7 @@ fn validate_corpus() {
             options,
         )
         .unwrap_or_else(|stopped| panic!("{}: {}", text(&case["name"]), refusal(stopped)));
+        let problems = problems.problems;
         let found: BTreeSet<&str> = problems
             .iter()
             .map(|problem| problem.rule.as_str())
@@ -532,7 +533,10 @@ fn rewritten_answer(
 ) -> Result<String, String> {
     let mut store = Store::new(spec.clone());
     store.load(document.as_bytes()).map_err(unexpected)?;
-    let mut written = store.document().map_err(unexpected)?;
+    let mut written = store.document().map_err(|fail| match fail {
+        Fail::Record { message, .. } => message,
+        other => unexpected(other),
+    })?;
     let records = Records::parse(spec, document.as_bytes()).map_err(unexpected)?;
     let mut loaded = load_overlays(
         spec.clone(),
@@ -586,11 +590,16 @@ fn overlay_corpus() {
                 case["expected"]
             ));
         }
-        if let Some(rewritten) = case["rewritten"].as_str() {
+        let expected = match (case["rewritten"].as_str(), case["rewriteRefused"].as_str()) {
+            (Some(rewritten), _) => Some(Ok(rewritten)),
+            (None, Some(refused)) => Some(Err(refused)),
+            (None, None) => None,
+        };
+        if let Some(rewritten) = expected {
             let found = rewritten_answer(&spec, &document, &registry, &built_ins);
-            if found.as_deref() != Ok(rewritten) {
+            if found.as_deref().map_err(String::as_str) != rewritten {
                 failed.push(format!(
-                    "{} rewritten\n  expected {rewritten}\n  found    {found:?}",
+                    "{} rewritten\n  expected {rewritten:?}\n  found    {found:?}",
                     text(&case["name"])
                 ));
             }
@@ -605,6 +614,129 @@ fn overlay_corpus() {
         }
     }
     assert!(run > 0, "the corpus has no overlay cases");
+    assert!(
+        failed.is_empty(),
+        "{} of {run} cases differ:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+fn unknown_parts(parts: &UnknownParts) -> Value {
+    Value::Array(
+        parts
+            .parts()
+            .iter()
+            .map(|part| match part {
+                Unknown::Block(key) => json!({ "part": "block", "key": key }),
+                Unknown::Member { block, key } => {
+                    json!({ "part": "member", "block": block, "key": key })
+                }
+                Unknown::Overlay(name) => json!({ "part": "overlay", "name": name }),
+                Unknown::Declaration { at, name } => {
+                    json!({ "part": "declaration", "at": at, "name": name })
+                }
+            })
+            .collect(),
+    )
+}
+
+// What a reader of the current spec makes of a document of a later grammar (§9).
+fn extension_answer(
+    spec: &Arc<Spec>,
+    document: &str,
+    registry: &Registry,
+    built_ins: &Registry,
+) -> Value {
+    let validation = validate(
+        spec,
+        document.as_bytes(),
+        registry,
+        built_ins.clone(),
+        ValidateOptions {
+            lockfile_form: true,
+            item_budget: None,
+        },
+    )
+    .unwrap_or_else(|stopped| panic!("{}", refusal(stopped)));
+    let all = |problems: Vec<Problem>| -> Vec<Value> {
+        problems
+            .into_iter()
+            .map(|problem| placed(problem, true))
+            .collect()
+    };
+    let rewrite = match rewritten_answer(spec, document, registry, built_ins) {
+        Ok(text) => json!({ "text": text }),
+        Err(refused) => json!({ "refused": refused }),
+    };
+    let mut store = Store::new(spec.clone());
+    let dropped = match store
+        .add_document(document.as_bytes(), true)
+        .and_then(|dropped| Ok((dropped, store.document()?)))
+    {
+        Ok((dropped, text)) => json!({ "dropped": unknown_parts(&dropped), "text": text }),
+        Err(Fail::Record { message, .. }) => json!({ "refused": message }),
+        Err(other) => panic!("{}", unexpected(other)),
+    };
+    json!({
+        "validation": {
+            "problems": all(validation.problems),
+            "unknown": unknown_parts(&validation.unknown),
+            "unchecked": all(validation.unchecked),
+        },
+        "loaded": load_answer(spec, document, registry, built_ins),
+        "rewrite": rewrite,
+        "dropped": dropped,
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct ExtensionCase<'a> {
+    #[serde(borrow)]
+    document: &'a serde_json::value::RawValue,
+    #[serde(borrow)]
+    base: Option<&'a serde_json::value::RawValue>,
+}
+
+#[test]
+fn extension_corpus() {
+    let mut inputs = Inputs::default();
+    let spec = inputs.spec("micro-sbom");
+    let built_ins = built_ins();
+    let mut failed = Vec::new();
+    let mut run = 0;
+    for line in read("format/extension.jsonl")
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        let case: Value = serde_json::from_str(line).expect("a case is JSON");
+        let raw: ExtensionCase = serde_json::from_str(line).expect("a case is JSON");
+        run += 1;
+        let name = text(&case["name"]);
+        let registry = corpus_registry(text(&case["registry"]));
+        let found = extension_answer(&spec, raw.document.get(), &registry, &built_ins);
+        if found != case["expected"] {
+            failed.push(format!(
+                "{name}\n  expected {}\n  found    {found}",
+                case["expected"]
+            ));
+        }
+        if let Some(base) = raw.base {
+            let read = extension_answer(&spec, base.get(), &registry, &built_ins);
+            for path in ["/validation/problems", "/loaded", "/dropped/text"] {
+                if read.pointer(path) != found.pointer(path) {
+                    failed.push(format!("{name}: its base reads otherwise at {path}"));
+                }
+            }
+        }
+        if let Some(newer) = case["newer"].as_str() {
+            let problems = core_problems(&inputs.spec(newer), raw.document.get().as_bytes());
+            if !matches!(problems.as_deref(), Ok([])) {
+                failed.push(format!("{name}: {newer} reads {problems:?}"));
+            }
+        }
+    }
+    assert!(run > 0, "the corpus has no extension cases");
     assert!(
         failed.is_empty(),
         "{} of {run} cases differ:\n{}",
@@ -804,7 +936,7 @@ fn made(spec: &Arc<Spec>, steps: &StoreSteps) -> Result<Store, Fail> {
         store.load(load.as_bytes())?;
     }
     for document in &steps.documents {
-        store.add_document(document.as_bytes())?;
+        store.add_document(document.as_bytes(), false)?;
     }
     let mut nodes = Vec::new();
     for inputs in &steps.batches {
@@ -823,7 +955,7 @@ fn store_answer(spec: &Arc<Spec>, stores: &[StoreSteps]) -> Value {
         let mut store = if built.len() > 1 {
             let mut composed = Store::new(spec.clone());
             for part in &built {
-                composed.add_store(&part.reached(part.size())?)?;
+                composed.add_store(&part.reached(part.size(), false)?)?;
             }
             composed
         } else {
@@ -952,7 +1084,7 @@ fn query_corpus_from_store() {
                         .expect("a corpus document loads");
                     let mut added = Store::new(spec.clone());
                     added
-                        .add_document(text.as_bytes())
+                        .add_document(text.as_bytes(), false)
                         .expect("a loaded document adds");
                     let stores = [&mut loaded, &mut added]
                         .map(|store| numbered_and_written(store).expect("a store writes"));

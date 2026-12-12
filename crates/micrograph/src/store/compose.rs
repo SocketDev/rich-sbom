@@ -4,6 +4,7 @@ use super::number::{reachable, roots};
 use super::{Prefix, Store};
 use crate::graph::nodes::copy_rows;
 use crate::graph::records::Records;
+use crate::graph::unknown::UnknownParts;
 use crate::spec::Spec;
 use crate::work::{Done, error};
 
@@ -14,12 +15,19 @@ pub struct Reached {
     rows: Records,
     /// Each row's node in the store it was read from.
     pub nodes: Vec<i32>,
+    /// What of the document the store loaded it leaves out (E8).
+    pub dropped: UnknownParts,
 }
 
 impl Prefix {
-    /// What its roots reach.
-    pub fn reached(&self) -> Done<Reached> {
+    /// What its roots reach. Refuses where the store holds node blocks or
+    /// members its spec does not know (E8), unless `drop_unknown`: then
+    /// without them, giving what it dropped.
+    pub fn reached(&self, drop_unknown: bool) -> Done<Reached> {
         let spec = self.shared_spec().clone();
+        if !drop_unknown && let Some(fail) = self.unknown.refusal(&spec.rules.unknown) {
+            return Err(fail);
+        }
         let from = self.records();
         let (nodes, local) = reachable(&spec, from, &roots(&spec, from, self.size));
         let rows = copy_rows(
@@ -29,14 +37,19 @@ impl Prefix {
             |rows, text| rows.intern(text),
             |target| !local[target as usize],
         )?;
-        Ok(Reached { spec, rows, nodes })
+        Ok(Reached {
+            spec,
+            rows,
+            nodes,
+            dropped: self.unknown.clone(),
+        })
     }
 }
 
 impl Store {
     /// What the roots among the first `size` nodes reach.
-    pub fn reached(&self, size: usize) -> Done<Reached> {
-        self.prefix(size)?.reached()
+    pub fn reached(&self, size: usize, drop_unknown: bool) -> Done<Reached> {
+        self.prefix(size)?.reached(drop_unknown)
     }
 
     /// Adds what another store reached, giving each of its rows' nodes here.

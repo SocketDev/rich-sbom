@@ -209,6 +209,7 @@ export type GraphRuleNames = {
   readonly blocks: string
   readonly shared: string
   readonly reachable: string
+  readonly unknown: string
 }
 
 export function graphKindAt(spec: GraphSpec, kind: number): GraphKind {
@@ -293,6 +294,9 @@ function setResolver(
     }
   }
 }
+
+/** The value types `valueType` reads (§8). */
+export const GRAPH_VALUE_TYPES: ReadonlySet<string> = new Set(['string', 'hex', 'natural', 'true', 'boolean', 'json', 'enum', 'list', 'map', 'object', 'union'])
 
 function valueType(
   value: unknown,

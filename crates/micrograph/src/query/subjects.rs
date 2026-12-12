@@ -1560,7 +1560,7 @@ mod tests {
         "inputTypeMember": "kind",
         "rules": {
             "header": "R0", "version": "R0", "record": "R1", "form": "R2", "member": "R3", "target": "R4",
-            "emptyList": "R5", "lists": "R5", "blocks": "R6", "shared": "R7", "reachable": "R8"
+            "emptyList": "R5", "lists": "R5", "blocks": "R6", "shared": "R7", "reachable": "R8", "unknown": "R9"
         },
         "blocks": [{ "kind": "item", "key": "i" }],
         "declarations": {

@@ -1,12 +1,13 @@
 import { MICRO_SBOM_SPEC } from './document.js'
 import { engine } from '../engine/engine.js'
-import { graphTextBytes } from '../graph/graph-builder.js'
+import { graphTextBytes, graphUnknownParts } from '../graph/graph-builder.js'
 import { graphOverlayEngineError, nativeOverlayRegistries } from '../overlay/document-overlays.js'
 import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { MICRO_SBOM_BUILT_INS } from './micro-sbom-built-ins.js'
 
+import type { GraphUnknownPart } from '../graph/graph-builder.js'
 import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
-import type { NativeProblem } from '../query/graph-query-native.js'
+import type { NativeProblem, NativeValidation } from '../query/graph-query-native.js'
 
 const SPEC = MICRO_SBOM_SPEC
 
@@ -46,6 +47,13 @@ export type MicroSBOMProblem = {
   detail: string
 }
 
+/** Its breaks; what its reader does not know and reads around (E3); the workspaces whose W13 it cannot judge for that. */
+export type MicroSBOMValidation = {
+  readonly problems: MicroSBOMProblem[]
+  readonly unknown: GraphUnknownPart[]
+  readonly unchecked: MicroSBOMProblem[]
+}
+
 export type MicroSBOMValidateOptions = {
   // W13 costs the size of every group's tree, which an untrusted document can
   // make far larger than itself.
@@ -64,13 +72,22 @@ export type MicroSBOMValidateOptions = {
 export async function validateMicroSBOM<Values>(
   document: Uint8Array | string,
   registry: GraphOverlayRegistry<Values>,
-  { lockfileForm = true, itemBudget }: MicroSBOMValidateOptions = {},
+  options: MicroSBOMValidateOptions = {},
 ): Promise<MicroSBOMProblem[]> {
+  return (await microSBOMValidation(document, registry, options)).problems
+}
+
+/** As `validateMicroSBOM`, with what it read around. */
+export async function microSBOMValidation<Values>(
+  document: Uint8Array | string,
+  registry: GraphOverlayRegistry<Values>,
+  { lockfileForm = true, itemBudget }: MicroSBOMValidateOptions = {},
+): Promise<MicroSBOMValidation> {
   defineGraphOverlayRegistry(registry)
   const bytes = graphTextBytes(document)
-  let problems: NativeProblem[]
+  let validation: NativeValidation
   try {
-    problems = await engine().validateOf(
+    validation = await engine().validateOf(
       SPEC.native,
       bytes,
       ...nativeOverlayRegistries(SPEC, registry, MICRO_SBOM_BUILT_INS),
@@ -79,7 +96,15 @@ export async function validateMicroSBOM<Values>(
   } catch (error) {
     throw graphOverlayEngineError(error)
   }
-  return problems.map(problem => ({ ...problem, rule: rule(problem.rule) }))
+  return {
+    problems: validation.problems.map(typed),
+    unknown: graphUnknownParts(validation.unknown),
+    unchecked: validation.unchecked.map(typed),
+  }
+}
+
+function typed(problem: NativeProblem): MicroSBOMProblem {
+  return { ...problem, rule: rule(problem.rule) }
 }
 
 function rule(name: string): MicroSBOMRule {

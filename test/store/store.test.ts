@@ -531,8 +531,7 @@ describe('MicroSBOMStore', () => {
       await textOf(
         await composeMicroSBOMs(
           identity,
-          await storeOf(selfLoop),
-          await storeOf(store => loopOnLoop(store, 'b')),
+          [await storeOf(selfLoop), await storeOf(store => loopOnLoop(store, 'b'))],
         ),
       ),
     )
@@ -646,23 +645,22 @@ describe('MicroSBOMStore', () => {
       throw new Error('Three stores')
     }
     const expected = await text(...graphs)
-    expect(await textOf(await composeMicroSBOMs(identity, a, b, c))).toBe(
+    expect(await textOf(await composeMicroSBOMs(identity, [a, b, c]))).toBe(
       expected,
     )
-    expect(await textOf(await composeMicroSBOMs(identity, c, b, a))).toBe(
+    expect(await textOf(await composeMicroSBOMs(identity, [c, b, a]))).toBe(
       expected,
     )
     expect(
       await textOf(
         await composeMicroSBOMs(
           identity,
-          await composeMicroSBOMs(identity, a, b),
-          c,
+          [await composeMicroSBOMs(identity, [a, b]), c],
         ),
       ),
     ).toBe(expected)
     expect(
-      await textOf(await composeMicroSBOMs(identity, a, b, c, b, a)),
+      await textOf(await composeMicroSBOMs(identity, [a, b, c, b, a])),
     ).toBe(expected)
     expect(await textOf(a)).toBe(await text(reactor))
   })
@@ -670,7 +668,7 @@ describe('MicroSBOMStore', () => {
   it('composes only what its producers reach', async () => {
     const store = await storeOf(reactor)
     store.add({ kind: 'member', key: 'unreached' })
-    const composed = await composeMicroSBOMs(identity, store)
+    const composed = await composeMicroSBOMs(identity, [store])
     expect(composed.size).toBe(store.size - 1)
     expect(await textOf(composed)).toBe(await textOf(store))
   })
@@ -691,7 +689,7 @@ describe('MicroSBOMStore', () => {
       reactor,
     ]
     const stores = await Promise.all(graphs.map(graph => storeOf(graph)))
-    expect(await textOf(await composeMicroSBOMs(identity, ...stores))).toBe(
+    expect(await textOf(await composeMicroSBOMs(identity, stores))).toBe(
       await text(...graphs),
     )
   })
@@ -862,7 +860,7 @@ describe('MicroSBOMStore', () => {
     const { store, numbering } = await MicroSBOMStore.load(doc, identity)
     expect(await store.numbering()).toBe(numbering)
     expect(await textOf(store)).toBe(documentText(doc))
-    expect(await textOf(await composeMicroSBOMs(identity, store))).toBe(
+    expect(await textOf(await composeMicroSBOMs(identity, [store]))).toBe(
       documentText(doc),
     )
   })
@@ -936,17 +934,20 @@ describe('MicroSBOMStore', () => {
       ...laidOut(MICRO_SBOM_SPEC, reactorRecords()),
       ...header,
     })
+    const stray = hostile(doc => {
+      doc.push({
+        type: 'package',
+        kind: 'producer',
+        tool: 'stray',
+        id: 'pkg:npm/stray',
+      })
+    })
+    await expect(newStore().addDocument(stray)).rejects.toMatchObject({ rule: 'E8' })
     const store = newStore()
-    await store.addDocument(
-      hostile(doc => {
-        doc.push({
-          type: 'package',
-          kind: 'producer',
-          tool: 'stray',
-          id: 'pkg:npm/stray',
-        })
-      }),
-    )
+    expect(await store.addDocument(stray, { dropUnknown: true })).toEqual([
+      { part: 'member', block: 'package', key: 'kind' },
+      { part: 'member', block: 'package', key: 'tool' },
+    ])
     expect(count(await store.document(), 'producer')).toBe(1)
     await expect(
       newStore().addDocument(

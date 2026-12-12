@@ -97,7 +97,10 @@ impl Prefix {
                     return order;
                 }
             }
-            Ordering::Equal
+            // Members the spec does not know are one identity field, after its own (§6).
+            let known = spec.kinds[kind as usize].strings.len();
+            let unknown = |node: i32| rows.strings_of(node).get(known).copied().flatten();
+            compare_text(unknown(left), unknown(right))
         });
         let mut by_rank: Vec<usize> = (0..reached.len()).collect();
         by_rank.sort_by_key(|&at| rank[at]);

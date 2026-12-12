@@ -806,8 +806,13 @@ describe('Reading a document with members of no block', () => {
     const later = withUnknownMember(doc, 'd', [{ note: 'a block from a later version' }])
     expect(await validateMicroSBOM(JSON.stringify(later), HOST)).toEqual([])
     const read = await MicroSBOMOverlays.load(later, identity, HOST)
-    expect(await read.encode()).toEqual(await overlays.encode())
-    expect(await read.document()).toEqual(doc)
+    expect(read.unknown).toEqual([{ part: 'block', key: 'x' }])
+    await expect(read.encode()).rejects.toMatchObject({ rule: 'E8' })
+    await expect(read.document()).rejects.toMatchObject({ rule: 'E8' })
+    const kept = await composeMicroSBOMOverlays(HOST, identity, [read], { dropUnknown: true })
+    expect(kept.dropped).toEqual([{ part: 'block', key: 'x' }])
+    expect(await kept.encode()).toEqual(await overlays.encode())
+    expect(await kept.document()).toEqual(doc)
   })
 
   it('lists values at the positions of the document they were read from', async () => {
@@ -942,8 +947,7 @@ describe('Writing overlay records', () => {
     const composed = await composeMicroSBOMOverlays(
       HOST,
       identity,
-      overlays,
-      read,
+      [overlays, read],
     )
     for (const written of [overlays, read, composed]) {
       const { declarations, chunks, overlays: scoped } = await written.encode()
@@ -1126,7 +1130,7 @@ describe('Writing a loaded document again', () => {
     const doc = await affecting()
     const read = await MicroSBOMOverlays.load(doc, identity, MICRO_SBOM_OVERLAYS)
     expect(await seeding(() => read.document())).toEqual({ written: doc, seeded: 1 })
-    const collected = await composeMicroSBOMOverlays(MICRO_SBOM_OVERLAYS, identity, read)
+    const collected = await composeMicroSBOMOverlays(MICRO_SBOM_OVERLAYS, identity, [read])
     expect(await seeding(() => collected.document())).toEqual({ written: doc, seeded: 0 })
   })
 
@@ -1150,7 +1154,7 @@ describe('Writing a loaded document again', () => {
     const rewritten = async <Values>(registry: GraphOverlayRegistry<Values>) => {
       const read = await MicroSBOMOverlays.load(twice, identity, registry)
       expect(await seeding(() => read.document())).toEqual({ written: doc, seeded: 1 })
-      const collected = await composeMicroSBOMOverlays(registry, identity, read)
+      const collected = await composeMicroSBOMOverlays(registry, identity, [read])
       expect(await seeding(() => collected.document())).toEqual({ written: doc, seeded: 0 })
     }
     await rewritten(HOST)
@@ -1988,6 +1992,7 @@ describe('rebindMicroSBOMOverlays', () => {
 
     expect(await rebindMicroSBOMOverlays(values, target, cut)).toEqual({
       ambiguous: 0,
+      dropped: [],
     })
 
     expect(
@@ -2375,7 +2380,7 @@ describe('composeMicroSBOMOverlays', () => {
         return overlays
       },
     )
-    const composed = await composeMicroSBOMOverlays(HOST, identity, ...parts)
+    const composed = await composeMicroSBOMOverlays(HOST, identity, parts)
     const numbering = await composed.store.numbering()
     const guava = await packageIn(composed.store, GUAVA)
     expect(composed.all('test.labels', [guava])).toEqual([
@@ -2468,7 +2473,7 @@ describe('Shared types', () => {
         },
       ),
     )
-    const composed = await composeMicroSBOMOverlays(HOST, identity, ...parts)
+    const composed = await composeMicroSBOMOverlays(HOST, identity, parts)
     const doc = await composed.document()
     expect(advisoriesOf(doc)).toEqual([advisory('EX-0'), advisory('EX-5')])
     expect(await validateMicroSBOM(JSON.stringify(doc), HOST)).toEqual([])
@@ -2589,7 +2594,7 @@ describe('Lists of items', () => {
         return overlays
       },
     )
-    const doc = await (await composeMicroSBOMOverlays(LINES, identity, ...parts)).document()
+    const doc = await (await composeMicroSBOMOverlays(LINES, identity, parts)).document()
     expect(await validateMicroSBOM(JSON.stringify(doc), LINES)).toEqual([])
     const read = await MicroSBOMOverlays.load(doc, identity, LINES)
     const guava = await packageIn(read.store, GUAVA)

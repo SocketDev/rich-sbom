@@ -1,8 +1,9 @@
 import { hash } from 'node:crypto'
 
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
-import { isPosition } from '../format/document.js'
+import { isObject, isPosition } from '../format/document.js'
 import {
+  GRAPH_VALUE_TYPES,
   GraphSpecError,
   compileGraphDeclaredType,
   graphTypeJson,
@@ -140,12 +141,36 @@ function refused(name: string, detail: string): GraphOverlayError {
   return new GraphOverlayError('O1', name, detail)
 }
 
+/** A declaration a reader skips (E3), as the engine does; `uses` by index. */
+export type GraphSkippedDeclaration = { readonly name: string; readonly subject: boolean; readonly uses: readonly number[] }
+
+function namesUnknownType(value: unknown): boolean {
+  if (!isObject(value) || 'ref' in value) {
+    return false
+  }
+  const below = (members: unknown) => isObject(members) && Object.values(members).some(namesUnknownType)
+  switch (value['type']) {
+    case 'list':
+      return namesUnknownType(value['items'])
+    case 'map':
+      return namesUnknownType(value['values'])
+    case 'object':
+      return below(value['properties'])
+    case 'union':
+      return below(value['alternatives'])
+    default:
+      return typeof value['type'] === 'string' && !GRAPH_VALUE_TYPES.has(value['type'])
+  }
+}
+
+/** Each record by its index, checked as O1 says, and those of subject kinds or types it does not know, skipped. */
 export function readGraphDeclarations(
   records: ReadonlyMap<number, GraphDeclarationMembers>,
   subjects: ReadonlyMap<string, unknown>,
   builtIns: ReadonlyMap<string, GraphOverlayDeclaration<unknown>>,
-): Map<number, GraphDeclared> {
+): { read: Map<number, GraphDeclared>; skipped: Map<number, GraphSkippedDeclaration> } {
   const read = new Map<number, GraphDeclared>()
+  const skipped = new Map<number, GraphSkippedDeclaration>()
   const types = new Map<GraphDeclared, GraphValueType>()
   for (const [at, { known, unknown }] of records) {
     const name = known['name']
@@ -157,9 +182,10 @@ export function readGraphDeclarations(
       throw refused(name, `is declared with a ${character} in its name`)
     }
     const { subject, repeatable, shared, value, uses } = known
-    if (subject !== undefined && (typeof subject !== 'string' || !subjects.has(subject))) {
+    if (subject !== undefined && typeof subject !== 'string') {
       throw refused(name, `is declared of ${JSON.stringify(subject)}, no subject kind`)
     }
+    const unknownSubject = subject !== undefined && !subjects.has(subject)
     if ((repeatable !== undefined && repeatable !== true) || (shared !== undefined && shared !== true)) {
       throw refused(name, 'is declared with a flag other than true')
     }
@@ -167,26 +193,41 @@ export function readGraphDeclarations(
       throw refused(name, `is declared ${subject === undefined ? 'repeatable with no subject' : 'shared with a subject'}`)
     }
     const used: GraphDeclared[] = []
+    const positions: number[] = []
+    let usesSkipped = false
     if (uses !== undefined) {
-      const positions: unknown[] = Array.isArray(uses) && uses.length > 0 ? uses : []
-      if (positions.length === 0) {
+      const listed: unknown[] = Array.isArray(uses) && uses.length > 0 ? uses : []
+      if (listed.length === 0) {
         throw refused(name, `is declared using ${JSON.stringify(uses)}, no list of declarations`)
       }
-      let last = -1
-      for (const position of positions) {
-        const use = isPosition(position) && position > last ? read.get(position) : undefined
-        if (!isPosition(position) || !use) {
+      const names = new Set<string>()
+      for (const position of listed) {
+        const last = positions.at(-1) ?? -1
+        const index = isPosition(position) && position > last ? position : undefined
+        const use = index === undefined ? undefined : read.get(index)
+        const skippedUse = index === undefined ? undefined : skipped.get(index)
+        const useName = use?.name ?? skippedUse?.name
+        if (index === undefined || useName === undefined) {
           throw refused(name, `is declared using ${JSON.stringify(position)}, no earlier declaration in order`)
         }
-        if (use.subject !== undefined) {
-          throw refused(name, `is declared using ${use.name}, an overlay`)
+        if (use ? use.subject !== undefined : skippedUse?.subject === true) {
+          throw refused(name, `is declared using ${useName}, an overlay`)
         }
-        if (used.some(other => other.name === use.name)) {
-          throw refused(name, `is declared using two types ${use.name}`)
+        if (names.has(useName)) {
+          throw refused(name, `is declared using two types ${useName}`)
         }
-        last = position
-        used.push(use)
+        names.add(useName)
+        positions.push(index)
+        if (use) {
+          used.push(use)
+        } else {
+          usesSkipped = true
+        }
       }
+    }
+    if (unknownSubject || usesSkipped || namesUnknownType(value)) {
+      skipped.set(at, { name, subject: subject !== undefined, uses: positions })
+      continue
     }
     const declaration = declared(name, subject, repeatable === true, shared === true, value, used, unknown)
     const asked = new Set<string>()
@@ -216,7 +257,7 @@ export function readGraphDeclarations(
     types.set(declaration, type)
     read.set(at, declaration)
   }
-  return read
+  return { read, skipped }
 }
 
 export type GraphDeclarationRecord = {

@@ -223,6 +223,7 @@ fn rule_names(value: Option<&Json>) -> Compiled<Rules> {
         blocks: name("blocks")?,
         shared: name("shared")?,
         reachable: name("reachable")?,
+        unknown: name("unknown")?,
     })
 }
 

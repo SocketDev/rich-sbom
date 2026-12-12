@@ -14,7 +14,7 @@ import type { SizesJson, SizesOverlays } from './sizes.js'
 const CACHE = fileURLToPath(new URL('../../.sizes', import.meta.url))
 
 const composed = async (...parts: SizesOverlays[]) =>
-  sizesMicrograph(await composeMicroSBOMOverlays(SIZES_REGISTRY, identity, ...parts))
+  sizesMicrograph(await composeMicroSBOMOverlays(SIZES_REGISTRY, identity, parts))
 
 async function rereads(inputs: readonly SizesJson[]): Promise<void> {
   let previous: { overlays: SizesOverlays; loaded: SizesOverlays } | undefined

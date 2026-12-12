@@ -24,6 +24,7 @@ import { CORPUS_REGISTRIES } from './test-corpus.js'
 import { referenceDeclarations } from './test-declarations-reference.js'
 import { storeCases, storeLine } from './test-corpus-store.js'
 import { coreCases, coreLine } from './test-corpus-core.js'
+import { extensionCases, extensionLine } from './test-corpus-extension.js'
 import { MicroSBOMRecordError } from '../../src/store/store.js'
 import { GraphTextError } from '../../src/graph/graph-errors.js'
 import { graphCoreProblems } from '../../src/graph/graph-validate.js'
@@ -723,7 +724,7 @@ function declarationCases(valid: Doc): ValidateCase[] {
     ['no-name', declaring(valid, at(1, without('name')))],
     ['slash-name', declaring(valid, at(1, set({ name: 'example/affects' })))],
     ['hash-name', declaring(valid, at(1, set({ name: 'example.affects#1' })))],
-    ['no-subject-kind', declaring(valid, at(1, set({ subject: 'nope' })))],
+    ['no-subject-kind', declaring(valid, at(1, set({ subject: 7 })))],
     ['false-flag', declaring(valid, at(1, set({ repeatable: false })))],
     ['repeatable-type', declaring(valid, at(0, set({ repeatable: true })))],
     ['shared-overlay', declaring(valid, at(1, set({ shared: true })))],
@@ -746,7 +747,7 @@ function declarationCases(valid: Doc): ValidateCase[] {
       ),
     ],
     ['uses-descending', declaring(valid, adding({ name: 'T', value: { type: 'natural' } }, { name: 'U', uses: [2, 0], value: { ref: 'T' } }))],
-    ['type-uncompiled', declaring(valid, at(1, set({ value: { type: 'nope' } })))],
+    ['type-uncompiled', declaring(valid, at(1, set({ value: { type: 'list' } })))],
     ['use-unnamed', declaring(valid, at(1, set({ value: { type: 'string' } })))],
     [
       'single-valued-union',
@@ -1269,6 +1270,21 @@ export async function corpusRewritten(doc: unknown, registry: CorpusRegistryName
   return exportedText(await MicroSBOMOverlays.load(doc, identity, CORPUS_REGISTRIES[registry]), { encoding: 'micrograph' })
 }
 
+// The text a rewrite writes, or its refusal for dropping what the reader does not know (E8).
+export async function corpusRewrite(
+  doc: unknown,
+  registry: CorpusRegistryName,
+): Promise<{ rewritten: string } | { rewriteRefused: string }> {
+  try {
+    return { rewritten: await corpusRewritten(doc, registry) }
+  } catch (error) {
+    if (error instanceof MicroSBOMRecordError && error.rule === 'E8') {
+      return { rewriteRefused: error.message }
+    }
+    throw error
+  }
+}
+
 export type ListAnswer = GraphDocumentOverlays | { readonly refused: string }
 
 // The overlays a document has records of, from the owners the TypeScript reader keys its records by.
@@ -1360,7 +1376,7 @@ async function loadCases(
   }
   for (const { name, registry = 'micro-sbom', document } of overlays) {
     const expected = await corpusLoadAnswer(document, registry)
-    const rewritten = 'refused' in expected ? {} : { rewritten: await corpusRewritten(document, registry) }
+    const rewritten = 'refused' in expected ? {} : await corpusRewrite(document, registry)
     lines.push(JSON.stringify({ name, from: 'snapshot', registry, validate: name, expected, ...rewritten, listed: corpusListAnswer(document, registry) }))
   }
   return lines
@@ -1377,6 +1393,7 @@ export async function formatFiles(): Promise<Generated[]> {
     { path: 'format/write.jsonl', text: `${writeCases().map(writeLine).join('\n')}\n` },
     { path: 'format/store.jsonl', text: `${(await storeCases()).map(storeLine).join('\n')}\n` },
     { path: 'format/roundtrip.jsonl', text: `${cases.map(each => JSON.stringify(each)).join('\n')}\n` },
+    { path: 'format/extension.jsonl', text: `${(await extensionCases()).map(extensionLine).join('\n')}\n` },
     ...files,
   ]
 }

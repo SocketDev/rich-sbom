@@ -3,6 +3,7 @@ use std::fmt;
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::graph::members::Members;
+use crate::graph::unknown::{Unknown, UnknownParts};
 use crate::spec::{HEADER_MEMBERS, RecordBlock, Spec};
 use crate::util::i_json::{text_break, whole};
 use crate::util::js::number;
@@ -15,6 +16,8 @@ pub struct Layout {
     /// By kind: the position of its block's first record, and its record count.
     pub starts: Vec<usize>,
     pub counts: Vec<usize>,
+    /// The blocks and members the spec does not know (E3).
+    pub unknown: UnknownParts,
 }
 
 impl Layout {
@@ -92,6 +95,7 @@ pub(crate) fn read_layout<S: Sink>(
         layout: Layout {
             starts: vec![0; spec.kinds.len()],
             counts: vec![0; spec.kinds.len()],
+            unknown: UnknownParts::default(),
         },
         object: false,
         name: None,
@@ -226,6 +230,7 @@ impl<'de, S: Sink> Visitor<'de> for &mut LayoutReader<'_, S> {
                 .or_else(|| (spec.overlays.key == member).then_some(blocks + 4));
             let Some(place) = place else {
                 map.next_value::<IgnoredAny>()?;
+                self.layout.unknown.add(Unknown::Block(member.into_owned()));
                 continue;
             };
             if place < self.next && self.order.is_none() {
@@ -374,9 +379,29 @@ impl<'de, S: Sink> Visitor<'de> for BlockSeed<'_, '_, S> {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let reader = self.reader;
         let spec = reader.spec;
-        let mut members = Members::default();
+        // Overlay records' members are the overlay reader's to list.
+        let (name, mut members) = match *self.block {
+            Block::Node(kind) => {
+                let kind = &spec.kinds[kind];
+                let keys = kind.keys.iter().map(|(_, key)| key.clone()).collect();
+                (Some(&kind.name), Members::knowing(keys))
+            }
+            Block::Unscoped(_) => (None, Members::default()),
+        };
         let mut count = 0;
+        let mut listed = crate::util::seeded::HashSet::<String>::default();
         while let Some(record) = members.read_next(&mut seq)? {
+            if let (Some(name), Some(record)) = (name, record) {
+                for key in record.unknown_keys() {
+                    if !listed.contains(key) {
+                        listed.insert(key.to_string());
+                        reader.layout.unknown.add(Unknown::Member {
+                            block: name.clone(),
+                            key: key.to_string(),
+                        });
+                    }
+                }
+            }
             if reader.failed.is_none() {
                 let done = match *self.block {
                     Block::Node(kind) => reader.sink.node(spec, kind, count, record),

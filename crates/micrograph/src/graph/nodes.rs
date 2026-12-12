@@ -21,7 +21,7 @@ pub(crate) fn same_rows(spec: &Spec, rows: &Records, x: i32, y: i32) -> bool {
 }
 
 /// Rows of `nodes` of `from`: their strings as `intern` gives them, their
-/// targets as `to` does.
+/// targets as `to` does; without the members their spec does not know.
 pub(crate) fn copy_rows(
     spec: &Spec,
     from: &Records,
@@ -34,7 +34,9 @@ pub(crate) fn copy_rows(
     let mut lists: Vec<Vec<i32>> = Vec::new();
     for &node in nodes {
         strings.clear();
-        for &string in from.strings_of(node) {
+        let known = spec.kinds[from.kind_of(node) as usize].strings.len();
+        let all = from.strings_of(node);
+        for &string in &all[..all.len().min(known)] {
             strings.push(match string {
                 Some(symbol) => Some(intern(&mut copied, from.resolve(symbol))?),
                 None => None,

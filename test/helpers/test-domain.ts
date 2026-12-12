@@ -42,6 +42,38 @@ export function microSBOMSpecReadingDirect(): GraphSpec {
   })
 }
 
+/**
+ * MicroSBOM as a later grammar may extend it (§9): a `service` kind of its own
+ * block, which producers name and which names packages, and a `note` on a package.
+ */
+export function microSBOMSpecExtended(): GraphSpec {
+  const blocks = [...specJson.blocks]
+  blocks.splice(blocks.findIndex(({ kind }) => kind === 'package') + 1, 0, { kind: 'service', key: 's' })
+  return compiledSpec({
+    ...specJson,
+    blocks,
+    kinds: [
+      ...specJson.kinds.map(kind =>
+        kind.name === 'producer'
+          ? {
+              ...kind,
+              slots: [...kind.slots, { role: 'services', arity: 'set', target: 'service' }],
+              keys: { ...kind.keys, services: 'v' },
+            }
+          : kind.name === 'package'
+            ? { ...kind, identity: [...kind.identity, { name: 'note', type: 'string', optional: true }], keys: { ...kind.keys, note: 'x' } }
+            : kind,
+      ),
+      {
+        name: 'service',
+        identity: [{ name: 'name', type: 'string' }],
+        slots: [{ role: 'packages', arity: 'set', target: 'package' }],
+        keys: { name: 'n', packages: 'k' },
+      },
+    ],
+  })
+}
+
 export function dependenciesOf(doc: readonly unknown[]): Map<number, number[]> {
   const named = new Map<number, number[]>()
   for (const at of doc.keys()) {

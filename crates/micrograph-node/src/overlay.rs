@@ -6,10 +6,40 @@ use napi::{Env, Task};
 use napi_derive::napi;
 
 use micrograph::{
-    DocumentOverlays, Fail, Problem, Registry, Spec, ValidateOptions, document_overlays, validate,
+    DocumentOverlays, Fail, Registry, Spec, ValidateOptions, Validation, document_overlays,
+    validate,
 };
 
-use crate::{NativeProblem, NativeSpec, failed, overlay_refused, thrown};
+use crate::{
+    NativeProblem, NativeSpec, NativeUnknown, failed, native_unknown, overlay_refused, thrown,
+};
+
+/// What validating found: the breaks, the parts the reader skipped, and the
+/// workspaces whose W13 it could not judge for them.
+#[napi(object, object_from_js = false)]
+pub struct NativeValidation {
+    pub problems: Vec<NativeProblem>,
+    pub unknown: Vec<NativeUnknown>,
+    pub unchecked: Vec<NativeProblem>,
+}
+
+impl From<Validation> for NativeValidation {
+    fn from(found: Validation) -> NativeValidation {
+        NativeValidation {
+            unknown: native_unknown(&found.unknown),
+            problems: found
+                .problems
+                .into_iter()
+                .map(NativeProblem::from)
+                .collect(),
+            unchecked: found
+                .unchecked
+                .into_iter()
+                .map(NativeProblem::from)
+                .collect(),
+        }
+    }
+}
 
 /// A registry of overlays and shared types, compiled once for a spec.
 #[napi]
@@ -197,10 +227,10 @@ pub struct ValidateTask {
 }
 
 impl Task for ValidateTask {
-    type Output = Vec<Problem>;
-    type JsValue = Vec<NativeProblem>;
+    type Output = Validation;
+    type JsValue = NativeValidation;
 
-    fn compute(&mut self) -> napi::Result<Vec<Problem>> {
+    fn compute(&mut self) -> napi::Result<Validation> {
         match panic::catch_unwind(AssertUnwindSafe(|| {
             validate(
                 &self.spec,
@@ -216,14 +246,14 @@ impl Task for ValidateTask {
         }
     }
 
-    fn resolve(&mut self, _: Env, problems: Vec<Problem>) -> napi::Result<Vec<NativeProblem>> {
-        Ok(problems.into_iter().map(NativeProblem::from).collect())
+    fn resolve(&mut self, _: Env, found: Validation) -> napi::Result<NativeValidation> {
+        Ok(NativeValidation::from(found))
     }
 }
 
 /// Every rule's breaks in a document's JSON text: the spec's own, then,
 /// where those find none, its overlays' and its extensions'.
-#[napi(ts_return_type = "Promise<NativeProblem[]>")]
+#[napi(ts_return_type = "Promise<NativeValidation>")]
 pub fn validate_of(
     spec: &NativeSpec,
     document: Buffer,

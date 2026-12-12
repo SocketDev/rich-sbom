@@ -16,7 +16,7 @@ import { identity, push } from './test-utils.js'
 import { HOST } from './test-host.js'
 import { declaredIn } from './test-declarations.js'
 import { laidOut } from './test-record-list.js'
-import { validateMicroSBOM } from '../../src/format/validate.js'
+import { microSBOMValidation, validateMicroSBOM } from '../../src/format/validate.js'
 import { GraphTextError } from '../../src/graph/graph-errors.js'
 
 import type { LockfileSubject } from '../../src/lockfile/lockfile.js'
@@ -476,6 +476,31 @@ function numberAt(input: unknown, key: string): number | undefined {
   return typeof value === 'number' ? value : undefined
 }
 
+async function composed(input: unknown, dropUnknown: boolean) {
+  const listed = isObject(input) ? input['docs'] : undefined
+  const docs = Array.isArray(listed)
+    ? listed.map(documentOf)
+    : Array.from({ length: numberAt(input, 'times') ?? 2 }, () =>
+        documentOf(input),
+      )
+  const parts: MicroSBOMOverlays<string, HostValues>[] = []
+  for (const doc of docs) {
+    parts.push(await MicroSBOMOverlays.load(doc, identity, HOST))
+  }
+  const whole = await composeMicroSBOMOverlays(HOST, identity, parts, { dropUnknown })
+  const written = await text(whole)
+  const problems =
+    isObject(input) && input['check'] === false
+      ? undefined
+      : await validateMicroSBOM(written, HOST)
+  return {
+    nodes: whole.store.size,
+    rules: problems && rulesOf(problems),
+    text: written.length < 4096 ? written : undefined,
+    ...(dropUnknown ? { dropped: whole.dropped } : {}),
+  }
+}
+
 // A document as JSON text, a shape to build, or the input itself.
 function documentOf(input: unknown): unknown {
   if (Array.isArray(input)) {
@@ -813,27 +838,11 @@ export const SCENARIOS = {
   // Composes the loaded documents, or one with itself `times` times, and
   // checks what it writes unless `check` is false.
   async compose(input: unknown) {
-    const listed = isObject(input) ? input['docs'] : undefined
-    const docs = Array.isArray(listed)
-      ? listed.map(documentOf)
-      : Array.from({ length: numberAt(input, 'times') ?? 2 }, () =>
-          documentOf(input),
-        )
-    const parts: MicroSBOMOverlays<string, HostValues>[] = []
-    for (const doc of docs) {
-      parts.push(await MicroSBOMOverlays.load(doc, identity, HOST))
-    }
-    const composed = await composeMicroSBOMOverlays(HOST, identity, ...parts)
-    const written = await text(composed)
-    const problems =
-      isObject(input) && input['check'] === false
-        ? undefined
-        : await validateMicroSBOM(written, HOST)
-    return {
-      nodes: composed.store.size,
-      rules: problems && rulesOf(problems),
-      text: written.length < 4096 ? written : undefined,
-    }
+    return composed(input, false)
+  },
+  // As `compose`, dropping what the reader does not know (E8).
+  async composeDropping(input: unknown) {
+    return composed(input, true)
   },
   async canonical(input: unknown) {
     return { chars: canonicalJson(documentOf(input)).length }
@@ -874,7 +883,7 @@ export const SCENARIOS = {
       }
       const loaded = await MicroSBOMOverlays.load(docA, identity, HOST)
       const compose = (...parts: MicroSBOMOverlays<string, HostValues>[]) =>
-        composeMicroSBOMOverlays(HOST, identity, ...parts).then(composed =>
+        composeMicroSBOMOverlays(HOST, identity, parts).then(composed =>
           text(composed),
         )
       if ((await compose(loaded)) !== textA) {
@@ -893,10 +902,10 @@ export const SCENARIOS = {
       if (composedRules.length) {
         failures.push(`a composed document breaks ${composedRules.join()}`)
       }
-      const stores = await composeMicroSBOMs(identity, a.store, b.store)
+      const stores = await composeMicroSBOMs(identity, [a.store, b.store])
       if (
         (await text(stores)) !==
-        (await text(await composeMicroSBOMs(identity, b.store, a.store)))
+        (await text(await composeMicroSBOMs(identity, [b.store, a.store])))
       ) {
         failures.push('store composition is not commutative')
       }
@@ -905,7 +914,8 @@ export const SCENARIOS = {
   },
   // Readers refuse a broken document with a typed error naming a rule, never
   // a valid one, and always one that breaks an overlay rule, and one that is
-  // not I-JSON with a GraphTextError. Composition carries a W13 break (§4).
+  // not I-JSON with a GraphTextError. Composition, dropping what the reader
+  // does not know, carries a W13 break (§4).
   async readerMutations(input: unknown) {
     const next = random(numberAt(input, 'seed') ?? 1)
     const odd = new Map<string, number>()
@@ -921,8 +931,7 @@ export const SCENARIOS = {
       for (let times = 1 + below(next, 3); times > 0; times--) {
         mutate(next, doc)
       }
-      const rules = await validateMicroSBOM(JSON.stringify(doc), HOST).then(
-        rulesOf,
+      const validation = await microSBOMValidation(JSON.stringify(doc), HOST).catch(
         (error: unknown) => {
           if (error instanceof GraphTextError) {
             return undefined
@@ -930,7 +939,7 @@ export const SCENARIOS = {
           throw error
         },
       )
-      if (!rules) {
+      if (!validation) {
         refused++
         const loadError = await MicroSBOMOverlays.load(doc, identity, HOST).then(
           () => new Error('accepts a document that is not I-JSON'),
@@ -941,6 +950,7 @@ export const SCENARIOS = {
         }
         continue
       }
+      const rules = rulesOf(validation.problems)
       let overlays: MicroSBOMOverlays<string, HostValues> | undefined
       try {
         overlays = await MicroSBOMOverlays.load(doc, identity, HOST)
@@ -961,15 +971,15 @@ export const SCENARIOS = {
         }
       }
       // The validator reaches W13 only past the record rules, so a W13 break
-      // may hide behind another.
-      const carriesW13 = rules.some(rule => !OVERLAY_RULES.has(rule))
+      // may hide behind another, or behind members it does not know.
+      const carriesW13 = rules.some(rule => !OVERLAY_RULES.has(rule)) || validation.unchecked.length > 0
       if (overlays) {
         try {
           const composed = await composeMicroSBOMOverlays(
             HOST,
             identity,
-            overlays,
-            overlays,
+            [overlays, overlays],
+            { dropUnknown: true },
           )
           const after = rulesOf(
             await validateMicroSBOM(await text(composed), HOST),
