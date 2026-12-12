@@ -26,6 +26,7 @@ export type NativeEngine = {
   overlayKinds(kinds: Record<string, string>): void
   overlayRevision(revision: number): void
   overlayValues(name: string, starts: Uint32Array, paths: Int32Array, texts: string[]): void
+  // Refuses with InvalidArg values of another overlay, or numbered apart from its positions.
   overlayValuesOf(name: string, values: NativeOverlayValues): void
   overlaysIn(node: string): string[]
   compile(node: string, limits: string | null): { readonly sort: GraphQuerySort; readonly params: string[] }
@@ -258,6 +259,19 @@ export type NativeHeld = {
   paths(overlay: number): Int32Array
   texts(overlay: number, numbering: NativeNumbering): { readonly positions: Int32Array; readonly texts: string[] }
   copy(from: NativeHeld, overlay: number, into: number, nodes: Int32Array): void
+  // Loaded values as set values, of subjects it does not hold yet: `pull` one subject's, whether it
+  // did; `holdLoaded` every subject's, how many; `copyLoaded` those of subjects `from` does not
+  // hold in `fromOverlay` as `into`'s, each node as `nodes` maps it.
+  pull(loaded: NativeLoaded, loadedOverlay: number, overlay: number, path: Int32Array): boolean
+  holdLoaded(loaded: NativeLoaded, loadedOverlay: number, overlay: number): number
+  copyLoaded(
+    from: NativeHeld,
+    loaded: NativeLoaded,
+    loadedOverlay: number,
+    fromOverlay: number | null,
+    into: number,
+    nodes: Int32Array,
+  ): void
   write(): Promise<NativeText>
 }
 
@@ -276,25 +290,47 @@ export type NativeLoadedOverlay = {
   readonly declaration?: number
 }
 
+// In the order the read gave keys. `declaration`: the first index in the block of an equal
+// declaration, none for a built-in; `read`: the index the first record naming it gave.
+export type NativeLoadedOwner = {
+  readonly key: string
+  readonly name: string
+  readonly registered: boolean
+  readonly declaration?: number
+  readonly read?: number
+}
+
 // A declaration record's members as JSON objects' text: the block's keys' by name, others' by key.
 export type NativeDeclarationMembers = { readonly at: number; readonly known: string; readonly unknown: string }
 
-declare const overlayValuesBrand: unique symbol
+// An overlay's values as `NativeEngine.overlayValuesOf` takes them; `texts` gives each value's
+// canonical text and its subject's positions, one after another.
+export type NativeOverlayValues = { texts(): { readonly positions: Int32Array; readonly texts: string[] } }
 
-// An overlay's values as `NativeEngine.overlayValuesOf` takes them: a handle with no members of its own.
-export type NativeOverlayValues = { readonly [overlayValuesBrand]: never }
-
-// Overlays by their index in `overlays`, subjects by their path of nodes. Each refuses with
-// `error:` once the store drops nodes they were read for, and with `budget:treeBudget` past the
-// tree budget a lookup lists trees for.
+// Overlays by their index in `overlays`, subjects by their path of nodes. `overlays`, `owners`,
+// `declarations` and `unknown` (what it read around, E3) never change; `refuseUnknown` refuses
+// with `record:<rule>` a rewrite that would drop it (E8). The others refuse with `error:` once the
+// store drops nodes they were read for, and with `budget:treeBudget` past the tree budget a lookup
+// lists trees for; `treeReads` counts what loading and lookups read. `overlayValues` gives way to
+// `held`'s values in `heldOverlay`, which follow.
 export type NativeLoaded = {
   overlays(): NativeLoadedOverlay[]
+  owners(): NativeLoadedOwner[]
   declarations(): NativeDeclarationMembers[]
+  unknown(): NativeUnknown[]
+  refuseUnknown(): void
+  treeReads(): number
   size(overlay: number): number
-  values<T>(overlay: number, path: Int32Array): T[] | null
-  under<T>(overlay: number, prefix: Int32Array): { readonly nodes: Int32Array; readonly values: T[][] }
+  holds(overlay: number, path: Int32Array): boolean
+  values(overlay: number, path: Int32Array): unknown[] | null
+  under(overlay: number, prefix: Int32Array): { readonly nodes: Int32Array; readonly values: unknown[][] }
   paths(overlay: number): Promise<Int32Array>
-  overlayValues(overlay: number, numbering: NativeNumbering): Promise<NativeOverlayValues>
+  overlayValues(
+    overlay: number,
+    numbering: NativeNumbering,
+    held: NativeHeld,
+    heldOverlay: number | null,
+  ): Promise<NativeOverlayValues>
 }
 
 // A micrograph's text in pieces of `size` UTF-16 code units, one fewer where a surrogate pair would

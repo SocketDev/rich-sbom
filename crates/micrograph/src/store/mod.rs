@@ -58,6 +58,16 @@ impl Numbering {
         usize::try_from(at).ok()
     }
 
+    pub fn node(&self, spec: &Spec, position: usize) -> Option<i32> {
+        let kind = spec
+            .blocks
+            .iter()
+            .rev()
+            .find(|&&kind| self.starts[kind as usize] <= position)?;
+        let table = &self.tables[*kind as usize];
+        table.get(position - self.starts[*kind as usize]).copied()
+    }
+
     /// The nodes in position order.
     pub fn order<'n>(&'n self, spec: &'n Spec) -> impl Iterator<Item = i32> + 'n {
         spec.blocks

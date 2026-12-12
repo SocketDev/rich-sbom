@@ -176,6 +176,23 @@ mod tests {
     use crate::spec::Spec;
 
     #[test]
+    fn numbering_gives_each_position_s_node() {
+        let corpus = concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus/");
+        let read = |path: &str| std::fs::read_to_string(format!("{corpus}{path}")).expect(path);
+        let spec = Arc::new(Spec::compile(&read("specs/micro-sbom.json")).expect("a spec"));
+        let mut store = Store::new(spec.clone());
+        let numbering = store
+            .load(read("documents/spec-example.json").as_bytes())
+            .expect("loads");
+        let order: Vec<i32> = numbering.order(&spec).collect();
+        for (position, &node) in order.iter().enumerate() {
+            assert_eq!(numbering.node(&spec, position), Some(node));
+            assert_eq!(numbering.position(node), Some(position));
+        }
+        assert_eq!(numbering.node(&spec, order.len()), None);
+    }
+
+    #[test]
     fn numbered_records_keep_labels_however_numbered() {
         let corpus = concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus/");
         let read = |path: &str| std::fs::read_to_string(format!("{corpus}{path}")).expect(path);
