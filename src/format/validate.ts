@@ -79,12 +79,7 @@ export async function validateMicroSBOM<Values>(
   } catch (error) {
     throw graphOverlayEngineError(error)
   }
-  return problems.map(({ rule: name, block, at, detail }) => ({
-    rule: rule(name),
-    ...(block === undefined ? {} : { block }),
-    ...(at === undefined ? {} : { at }),
-    detail,
-  }))
+  return problems.map(problem => ({ ...problem, rule: rule(problem.rule) }))
 }
 
 function rule(name: string): MicroSBOMRule {

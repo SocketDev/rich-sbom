@@ -158,15 +158,27 @@ pub fn overlay_problems(
     let overlays = registered(&owners, &overlay.scoped);
     let graph = Graph::new(&spec, records);
     let mut trees = Trees::new(spec.clone(), graph, TreeMeter::new(f64::INFINITY));
-    let place = |position: i32| layout.place(&spec, position as usize).1;
+    let report = |error: &OverlayError, path: &[i32]| {
+        let at: Vec<String> = path
+            .iter()
+            .map(|&position| layout.place(&spec, position as usize).1.to_string())
+            .collect();
+        Problem::of(
+            error.rule,
+            format!(
+                "{}, at [{}]",
+                owners.written_error(error).message(),
+                at.join(",")
+            ),
+        )
+    };
     let walked = overlay_values(
         &spec,
         &mut trees,
         &overlays,
         &mut reader,
         &mut items,
-        &owners,
-        &place,
+        &report,
         kept,
     )?;
     let mut every_value_read = true;
@@ -196,17 +208,15 @@ pub fn overlay_problems(
 }
 
 /// One walk per subject kind serves every overlay, checking each value as
-/// it is reached; one whose records do not fit the walk gives its error in
-/// place of its breaks.
-#[allow(clippy::too_many_arguments)]
+/// it is reached and `report`ing its breaks; one whose records do not fit
+/// the walk gives its error in place of its breaks.
 fn overlay_values<'a>(
     spec: &Spec,
     trees: &mut Trees,
     overlays: &'a [Registered<'a>],
     reader: &mut RecordReader<'_>,
     items: &mut ItemReader,
-    owners: &Owners,
-    place: &dyn Fn(i32) -> usize,
+    report: &dyn Fn(&OverlayError, &[i32]) -> Problem,
     kept: &[&str],
 ) -> Read<Vec<Result<Walked, OverlayError>>> {
     let mut walks: Vec<Result<Walk<'a>, OverlayError>> = Vec::with_capacity(overlays.len());
@@ -282,18 +292,7 @@ fn overlay_values<'a>(
                         paths.extend_from_slice(path);
                     }
                     if let Err(error) = walk.check.check(pool, scope.read.reading.listed[k]) {
-                        let at: Vec<String> = path
-                            .iter()
-                            .map(|&position| place(position).to_string())
-                            .collect();
-                        walk.found.problems.push(Problem::of(
-                            error.rule,
-                            format!(
-                                "{}, at [{}]",
-                                owners.written_error(&error).message(),
-                                at.join(",")
-                            ),
-                        ));
+                        walk.found.problems.push(report(&error, path));
                     }
                     break;
                 }
@@ -347,9 +346,10 @@ pub fn validate(
     let Some((layout, records)) = core.graph else {
         return Ok(core.problems);
     };
-    let extensions = match options.lockfile_form {
-        true => bind_extensions(spec)?,
-        false => Vec::new(),
+    let extensions = if options.lockfile_form {
+        bind_extensions(spec)?
+    } else {
+        Vec::new()
     };
     // The core rules read the text as I-JSON already.
     let text = std::str::from_utf8(json).map_err(text_refused)?;

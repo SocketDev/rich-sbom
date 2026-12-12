@@ -30,6 +30,15 @@ pub enum Budget {
     Item,
 }
 
+impl Budget {
+    pub fn name(self) -> &'static str {
+        match self {
+            Budget::Tree => "treeBudget",
+            Budget::Item => "itemBudget",
+        }
+    }
+}
+
 /// Why reading overlays stopped.
 #[derive(Debug)]
 pub enum Refusal {
@@ -40,13 +49,13 @@ pub enum Refusal {
 
 impl Refusal {
     pub fn budget_message(budget: Budget, limit: f64) -> String {
-        let limit = crate::util::js::number(limit);
+        let (limit, name) = (crate::util::js::number(limit), budget.name());
         match budget {
             Budget::Tree => {
-                format!("The subject trees take more than the host's treeBudget of {limit}")
+                format!("The subject trees take more than the host's {name} of {limit}")
             }
             Budget::Item => {
-                format!("The values as read hold more than the host's itemBudget of {limit} items")
+                format!("The values as read hold more than the host's {name} of {limit} items")
             }
         }
     }

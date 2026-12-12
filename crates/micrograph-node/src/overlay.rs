@@ -179,6 +179,15 @@ pub struct NativeValidateOptions {
     pub item_budget: Option<f64>,
 }
 
+impl From<NativeValidateOptions> for ValidateOptions {
+    fn from(options: NativeValidateOptions) -> Self {
+        ValidateOptions {
+            lockfile_form: options.lockfile_form,
+            item_budget: options.item_budget,
+        }
+    }
+}
+
 pub struct ValidateTask {
     spec: Arc<Spec>,
     document: Buffer,
@@ -228,9 +237,6 @@ pub fn validate_of(
         document,
         registry,
         built_ins,
-        options: ValidateOptions {
-            lockfile_form: options.lockfile_form,
-            item_budget: options.item_budget,
-        },
+        options: options.into(),
     }))
 }
