@@ -4,14 +4,14 @@ use std::sync::{Arc, Weak};
 use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 
-use crate::util::bytes::{HeapBytes, arc_bytes};
+use crate::util::bytes::{HeapBytes, arc_bytes, grown_table, table_bytes};
 use crate::work::{Done, Ticket, Work};
 
 const WORDS: usize = 16;
 const CHUNK: u32 = (WORDS * 64) as u32;
 const FEW: usize = 8;
 
-type Words = [u64; WORDS];
+pub(crate) type Words = [u64; WORDS];
 
 pub struct Chunk {
     words: Words,
@@ -44,6 +44,19 @@ impl Chunks {
         self.table.allocation_size()
     }
 
+    /// The most `get` adds to `bytes`: a chunk, and a grown table beside the
+    /// one it copies, of at most twice the buckets a sweep's tombstones keep.
+    fn most_one_more(&self) -> usize {
+        let (len, capacity) = (self.table.len(), self.table.capacity());
+        let grown = match len == capacity {
+            true => grown_table(len, capacity, len.max(1))
+                .map_or(0, table_bytes::<Weak<Chunk>>)
+                .max(2 * self.slot_bytes()),
+            false => 0,
+        };
+        arc_bytes::<Chunk>() + grown
+    }
+
     // Room live chunks still use was grown, and paid for, by earlier runs.
     pub fn prune(&mut self) {
         self.table.retain(|known| known.strong_count() > 0);
@@ -52,7 +65,13 @@ impl Chunks {
         }
     }
 
-    fn get(&mut self, words: &Words, count: u32) -> (Arc<Chunk>, bool) {
+    /// The chunk of `words`, made if new once `admit` takes the most it adds.
+    pub(crate) fn get(
+        &mut self,
+        words: &Words,
+        count: u32,
+        admit: impl FnOnce(usize) -> Done<()>,
+    ) -> Done<(Arc<Chunk>, bool)> {
         let hash = self.seed.hash_one(words);
         let mut found = None;
         self.table.find(hash, |known| {
@@ -60,8 +79,9 @@ impl Chunks {
             found.is_some()
         });
         if let Some(found) = found {
-            return (found, false);
+            return Ok((found, false));
         }
+        admit(self.most_one_more())?;
         if self.table.len() == self.table.capacity() {
             let before = self.table.len();
             self.table.retain(|known| known.strong_count() > 0);
@@ -79,7 +99,7 @@ impl Chunks {
         let reserved = |_: &Weak<Chunk>| unreachable!("reserved above");
         self.table
             .insert_unique(hash, Arc::downgrade(&chunk), reserved);
-        (chunk, true)
+        Ok((chunk, true))
     }
 }
 
@@ -100,12 +120,12 @@ fn intern(
     match kept {
         Some(chunks) => {
             let slots = chunks.slot_bytes();
-            let (chunk, new) = chunks.get(words, count);
+            let (chunk, new) = chunks.get(words, count, |_| Ok(()))?;
             let made = if new { arc_bytes::<Chunk>() } else { 0 };
             work.keep(made + chunks.slot_bytes().saturating_sub(slots));
             Ok(chunk)
         }
-        None => work.with_chunks(|chunks| chunks.get(words, count).0),
+        None => work.chunk(words, count),
     }
 }
 
@@ -726,7 +746,7 @@ mod tests {
     fn charges_chunks_while_the_run_names_them() {
         let work = &mut unmetered();
         let set = of(&(0..2 * CHUNK).step_by(3).collect::<Vec<u32>>(), work);
-        assert!(work.held >= work.chunks().bytes() as f64);
+        assert!(work.held() >= work.chunks().bytes() as f64);
         let named = work.chunks().bytes();
         drop(set);
         assert_eq!(work.chunks().bytes(), named);

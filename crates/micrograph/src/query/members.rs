@@ -1,8 +1,8 @@
 use crate::query::hits::Hits;
 use crate::query::model::Model;
 use crate::query::subjects::{charge_sort, sorted_unique};
-use crate::util::bytes::{HeapBytes, flat};
-use crate::work::{Done, Work};
+use crate::util::bytes::{HeapBytes, flat, table_bytes_for};
+use crate::work::{Done, Ticket, Work};
 use rustc_hash::FxHashMap as FxMap;
 
 /// Which walk sources a crossing continues from: every one its `into`
@@ -20,14 +20,16 @@ pub struct IdentityHits {
 }
 
 impl IdentityHits {
-    pub fn new(hits: Hits) -> IdentityHits {
+    /// Indexes `hits`, counting the index on `held`, which counts the hits.
+    pub fn new(hits: Hits, held: &mut Ticket) -> Done<IdentityHits> {
+        held.add(table_bytes_for::<(i32, usize)>(hits.identities.len()))?;
         let index = hits
             .identities
             .iter()
             .enumerate()
             .map(|(at, &identity)| (identity, at))
             .collect();
-        IdentityHits { hits, index }
+        Ok(IdentityHits { hits, index })
     }
 
     fn nodes_at(&self, at: usize) -> &[i32] {
@@ -71,29 +73,46 @@ impl Crossings {
             .map_or(&[], |&at| self.by_into[at].1.as_slice())
     }
 
-    pub fn build(model: &Model, work: &mut Work) -> Done<Crossings> {
-        let crossings: Vec<i32> = (0..model.size)
-            .filter(|&at| model.crossing[at] != 0)
-            .map(|at| at as i32)
-            .collect();
-        let hits = IdentityHits::new(model.hits(&crossings, work)?);
+    /// The crossings, and the ticket that counts them toward the run.
+    pub fn build(model: &Model, work: &mut Work) -> Done<(Crossings, Ticket)> {
+        let mut crossing = work.ticket();
+        let mut crossings = Vec::new();
+        for (at, &crossed) in model.crossing.iter().enumerate().take(model.size) {
+            work.tick()?;
+            if crossed != 0 {
+                crossing.room(&mut crossings, 1)?;
+                crossings.push(at as i32);
+            }
+        }
+        let (hits, mut held) = model.hits(&crossings, work)?;
+        drop((crossings, crossing));
+        let hits = IdentityHits::new(hits, &mut held)?;
         let mut by_into: Vec<(i32, Vec<CrossingUse>)> = Vec::new();
         let mut into_at: FxMap<i32, usize> = FxMap::default();
         for (identity, nodes) in hits.iter() {
             for &node in nodes {
+                work.tick()?;
                 let into = subject_of(model, node);
-                let at = *into_at.entry(into).or_insert_with(|| {
-                    by_into.push((into, Vec::new()));
-                    by_into.len() - 1
-                });
+                let at = match into_at.get(&into) {
+                    Some(&at) => at,
+                    None => {
+                        held.room(&mut into_at, 1)?;
+                        held.room(&mut by_into, 1)?;
+                        into_at.insert(into, by_into.len());
+                        by_into.push((into, Vec::new()));
+                        by_into.len() - 1
+                    }
+                };
+                held.room(&mut by_into[at].1, 1)?;
                 by_into[at].1.push(CrossingUse { identity, node });
             }
         }
-        Ok(Crossings {
+        let crossings = Crossings {
             by_into,
             into_at,
             by_identity: hits,
-        })
+        };
+        Ok((crossings, held))
     }
 }
 
@@ -131,17 +150,24 @@ pub struct Unresolved {
 }
 
 impl Unresolved {
-    pub fn load(model: &Model, work: &mut Work, marked: &[i32]) -> Done<Unresolved> {
+    /// The unresolved nodes, and the ticket that counts them toward the run.
+    pub fn load(model: &Model, work: &mut Work, marked: &[i32]) -> Done<(Unresolved, Ticket)> {
         let count = model.unresolved_nodes.len() + marked.len();
         work.steps(count + model.unresolved_sources.len())?;
         charge_sort(count, work)?;
+        let listed = (count + model.unresolved_sources.len()) * size_of::<i32>();
+        let mut listing = work.take(listed)?;
         let nodes = sorted_unique(model.unresolved_nodes.iter().chain(marked).copied());
-        let hits = IdentityHits::new(model.hits(&nodes, work)?);
-        Ok(Unresolved {
+        let (hits, mut held) = model.hits(&nodes, work)?;
+        let hits = IdentityHits::new(hits, &mut held)?;
+        let unresolved = Unresolved {
             nodes,
             sources: model.unresolved_sources.clone(),
             hits,
-        })
+        };
+        listing.shrink(unresolved.nodes.heap_bytes() + unresolved.sources.heap_bytes());
+        held.join(listing);
+        Ok((unresolved, held))
     }
 }
 

@@ -320,33 +320,41 @@ impl SubjectIndex {
         work: &mut Work,
     ) -> Done<List> {
         let turn = self.next_turn();
+        let mut held = work.ticket();
         let mut found = HashSet::default();
         let mut pending = Vec::new();
         each_leaf(graph, from, roots, work, &mut |targets| {
+            held.room(&mut pending, targets.len())?;
             for &node in targets {
                 if self.mark(node, turn) {
                     pending.push(node);
                 }
             }
+            Ok(())
         })?;
         each_leaf(graph, from, collect, work, &mut |targets| {
-            found.extend(targets.iter().copied())
+            held.room(&mut found, targets.len())?;
+            found.extend(targets.iter().copied());
+            Ok(())
         })?;
         while let Some(node) = pending.pop() {
             let collected = graph.targets(node, reached)?;
             let next = graph.targets(node, step)?;
             work.steps(1 + collected.len() + next.len())?;
+            held.room(&mut found, collected.len())?;
             for &target in collected {
                 if graph.kind_of(target) == kind {
                     found.insert(target);
                 }
             }
+            held.room(&mut pending, next.len())?;
             for &next in next {
                 if self.mark(next, turn) {
                     pending.push(next);
                 }
             }
         }
+        held.add(found.len() * size_of::<i32>())?;
         let mut found: Vec<i32> = found.into_iter().collect();
         found.sort_unstable();
         Ok(found.into())
@@ -364,31 +372,33 @@ impl SubjectIndex {
         reached: usize,
         from: &[i32],
         work: &mut Work,
-        read: &mut dyn FnMut(i32, usize),
+        read: &mut dyn FnMut(i32, usize) -> Done<()>,
     ) -> Done<()> {
         let turn = self.next_turn();
         let mut pending = Counted::new(Vec::new(), work)?;
         for &from in from {
-            pending.update(work, |pending, work| {
+            pending.grow(work, |pending, held, work| {
                 each_leaf_reading(graph, from, roots, work, read, &mut |targets| {
+                    held.room(pending, targets.len())?;
                     pending.extend(
                         targets
                             .iter()
                             .copied()
                             .filter(|&node| self.mark(node, turn)),
                     );
+                    Ok(())
                 })
             })?;
-            each_leaf_reading(graph, from, collect, work, read, &mut |_| {})?;
+            each_leaf_reading(graph, from, collect, work, read, &mut |_| Ok(()))?;
         }
         while let Some(node) = pending.update(work, |pending, _| Ok(pending.pop()))? {
-            read(node, reached);
-            read(node, step);
+            read(node, reached)?;
+            read(node, step)?;
             let next = graph.targets(node, step)?;
             work.steps(1 + next.len())?;
             for &next in next {
                 if self.mark(next, turn) {
-                    pending.push(next, work)?;
+                    pending.push(next)?;
                 }
             }
         }
@@ -419,9 +429,9 @@ fn each_leaf(
     from: i32,
     tries: &[PathTrie],
     work: &mut Work,
-    visit: &mut dyn FnMut(&[i32]),
+    visit: &mut dyn FnMut(&[i32]) -> Done<()>,
 ) -> Done<()> {
-    each_leaf_reading(graph, from, tries, work, &mut |_, _| {}, visit)
+    each_leaf_reading(graph, from, tries, work, &mut |_, _| Ok(()), visit)
 }
 
 fn each_leaf_reading(
@@ -429,8 +439,8 @@ fn each_leaf_reading(
     from: i32,
     tries: &[PathTrie],
     work: &mut Work,
-    read: &mut dyn FnMut(i32, usize),
-    visit: &mut dyn FnMut(&[i32]),
+    read: &mut dyn FnMut(i32, usize) -> Done<()>,
+    visit: &mut dyn FnMut(&[i32]) -> Done<()>,
 ) -> Done<()> {
     let mut path = vec![Frame::at(from, tries)];
     while let Some(at) = path.last_mut() {
@@ -443,11 +453,11 @@ fn each_leaf_reading(
             path.pop();
             continue;
         };
-        read(at.from, trie.slot);
+        read(at.from, trie.slot)?;
         let targets = graph.targets(at.from, trie.slot)?;
         work.steps(1 + targets.len())?;
         if trie.leaf {
-            visit(targets);
+            visit(targets)?;
         }
         if !trie.below.is_empty() {
             at.targets = targets.iter();
@@ -577,7 +587,8 @@ mod tests {
             recursively(&graph, route, &tries, &mut expected);
             let mut visited = Vec::new();
             each_leaf(&graph, route, &tries, &mut work(), &mut |targets| {
-                visited.push(targets.to_vec())
+                visited.push(targets.to_vec());
+                Ok(())
             })
             .expect("leaves");
             assert_eq!(visited, expected);
@@ -605,7 +616,8 @@ mod tests {
         }
         let mut visited = Vec::new();
         each_leaf(&graph, 0, &[trie], &mut work(), &mut |targets| {
-            visited.push(targets.to_vec())
+            visited.push(targets.to_vec());
+            Ok(())
         })
         .expect("leaves");
         assert_eq!(visited, [[0]]);
@@ -636,7 +648,7 @@ mod tests {
             asked: std::time::Instant::now(),
         };
         let mut work = Work::new("test", &meter);
-        let read = each_leaf(&graph, 0, &[trie], &mut work, &mut |_| {});
+        let read = each_leaf(&graph, 0, &[trie], &mut work, &mut |_| Ok(()));
         assert!(matches!(
             read,
             Err(Fail::Budget {

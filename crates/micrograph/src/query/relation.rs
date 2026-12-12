@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 pub use dropped::Dropped;
 
-use crate::query::counts::{Count, Counts, affords, sized};
+use crate::query::counts::{Count, Counts, MAX_SAFE_INTEGER, affords, sized};
 use crate::query::hits::{Components, Lists};
 use crate::query::members::{Entry, enter_of, entered_from};
 use crate::query::model::{Model, components_of, reverse_of};
 use crate::query::subjects::{charge_sort, sorted_unique};
-use crate::util::bytes::{HeapBytes, shared_bytes, table_bytes};
+use crate::util::bytes::{HeapBytes, grown_table, table_bytes, table_bytes_for};
 use crate::util::hybrid::HybridSet;
 use crate::util::interner::Symbol;
 use crate::util::js::number;
@@ -196,7 +196,7 @@ impl GraphItems {
             writing.reads.heap_bytes() + writing.blocks.bytes()
         });
         self.keeping
-            .resize(work, self.summaries.bytes() + writing + item.heap_bytes())?;
+            .resize(self.summaries.bytes() + writing + item.heap_bytes())?;
         Ok(Some(item))
     }
 
@@ -285,6 +285,10 @@ impl HeapBytes for BuiltBlock {
         self.states.heap_bytes() + self.edges.heap_bytes() + self.crossings.heap_bytes()
     }
 }
+
+type Tally = Vec<(i32, i32, Count, usize)>;
+
+pub type Near = fn(&Relation, Option<f64>, &mut Work) -> Done<(Vec<i32>, Ticket)>;
 
 type SpannedGraph = (Vec<(i32, i32)>, Vec<(usize, usize)>);
 
@@ -490,15 +494,22 @@ struct Below {
     own: Vec<u64>,
     count: Vec<Count>,
     longest: Vec<usize>,
+    held: Ticket,
+    limbs: usize,
 }
 
 impl Below {
-    fn new(size: usize) -> Below {
-        Below {
+    const PER_STATE: usize = size_of::<u64>() + size_of::<Count>() + size_of::<usize>();
+
+    fn new(size: usize, work: &mut Work) -> Done<Below> {
+        let held = work.take(size * Self::PER_STATE)?;
+        Ok(Below {
             own: vec![0; size],
             count: vec![Count::zero(); size],
             longest: vec![0; size],
-        }
+            held,
+            limbs: 0,
+        })
     }
 }
 
@@ -540,6 +551,7 @@ struct Reader<'a> {
     leaving: Vec<Option<Leaving>>,
     states: Vec<(usize, i32)>,
     at: FxMap<(usize, i32), i32>,
+    held: Ticket,
 }
 
 // How a class's states leave their context: at a node outside its shadow, into `free`.
@@ -558,7 +570,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn class(&mut self, source: i32) -> usize {
+    fn class(&mut self, source: i32) -> Done<usize> {
         let context = self
             .model
             .context_of(source)
@@ -572,15 +584,19 @@ impl<'a> Reader<'a> {
         self.intern(source, class)
     }
 
-    fn intern(&mut self, source: i32, class: Class) -> usize {
-        let next = self.classes.len();
-        let id = *self.ids.entry(class).or_insert(next);
-        if id == next {
-            self.classes.push((source, class));
-            let leaving = self.leaving_of(source, class);
-            self.leaving.push(leaving);
+    fn intern(&mut self, source: i32, class: Class) -> Done<usize> {
+        if let Some(&id) = self.ids.get(&class) {
+            return Ok(id);
         }
-        id
+        let id = self.classes.len();
+        self.held.room(&mut self.ids, 1)?;
+        self.held.room(&mut self.classes, 1)?;
+        self.held.room(&mut self.leaving, 1)?;
+        self.ids.insert(class, id);
+        self.classes.push((source, class));
+        let leaving = self.leaving_of(source, class);
+        self.leaving.push(leaving);
+        Ok(id)
     }
 
     fn leaving_of(&self, source: i32, class: Class) -> Option<Leaving> {
@@ -600,13 +616,18 @@ impl<'a> Reader<'a> {
         let class = if self.keeps(class, node, work)? {
             class
         } else {
-            self.free(class)
+            self.free(class)?
         };
         let state = (class, node);
-        Ok(*self.at.entry(state).or_insert_with(|| {
-            self.states.push(state);
-            self.states.len() as i32 - 1
-        }))
+        if let Some(&id) = self.at.get(&state) {
+            return Ok(id);
+        }
+        self.held.room(&mut self.at, 1)?;
+        self.held.room(&mut self.states, 1)?;
+        let id = self.states.len() as i32;
+        self.at.insert(state, id);
+        self.states.push(state);
+        Ok(id)
     }
 
     fn keeps(&mut self, class: usize, node: i32, work: &mut Work) -> Done<bool> {
@@ -622,19 +643,19 @@ impl<'a> Reader<'a> {
         Ok(u32::try_from(node).is_ok_and(|node| shadow.contains(node)))
     }
 
-    fn free(&mut self, class: usize) -> usize {
+    fn free(&mut self, class: usize) -> Done<usize> {
         let source = self.classes[class].0;
         let Some(leaving) = &self.leaving[class] else {
-            return class;
+            return Ok(class);
         };
         if let Some(free) = leaving.free {
-            return free;
+            return Ok(free);
         }
-        let free = self.intern(source, Class::Alike(None, leaving.name));
+        let free = self.intern(source, Class::Alike(None, leaving.name))?;
         if let Some(leaving) = &mut self.leaving[class] {
             leaving.free = Some(free);
         }
-        free
+        Ok(free)
     }
 
     fn context(&self, class: usize) -> Option<usize> {
@@ -644,10 +665,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn read(mut self, from: i32, sources: &[i32], work: &mut Work) -> Done<Graph> {
+    fn read(mut self, from: i32, sources: &[i32], work: &mut Work) -> Done<(Graph, Ticket)> {
         let model = self.model;
-        let mut roots = Vec::with_capacity(sources.len());
-        let mut flagged = Vec::with_capacity(sources.len());
+        let mut roots = Vec::new();
+        let mut flagged = Vec::new();
+        self.held.room(&mut roots, sources.len())?;
+        self.held.room(&mut flagged, sources.len())?;
         for &source in sources {
             work.one()?;
             let walked = if model.kinds[source as usize] == from {
@@ -656,19 +679,20 @@ impl<'a> Reader<'a> {
                 enter_of(model, source)
             };
             work.steps(walked.len())?;
-            flagged.push(
-                walked
-                    .iter()
-                    .copied()
-                    .filter(|&walked| model.unresolved[walked as usize] != 0)
-                    .collect(),
-            );
+            let unresolved = |walked: &&i32| model.unresolved[**walked as usize] != 0;
+            let mut marked = Vec::new();
+            self.held
+                .room(&mut marked, walked.iter().filter(unresolved).count())?;
+            marked.extend(walked.iter().filter(unresolved));
+            flagged.push(marked);
             let mut ids = Vec::new();
             for &walked in walked {
-                let class = self.class(walked);
+                let class = self.class(walked)?;
                 for &root in model.roots.of(walked) {
                     work.one()?;
-                    ids.push((walked, self.id(class, root, work)?));
+                    let id = self.id(class, root, work)?;
+                    self.held.room(&mut ids, 1)?;
+                    ids.push((walked, id));
                 }
             }
             charge_sort(ids.len(), work)?;
@@ -676,7 +700,9 @@ impl<'a> Reader<'a> {
             ids.dedup();
             roots.push((source, ids));
         }
-        let mut start = vec![0];
+        let mut start = Vec::new();
+        self.held.room(&mut start, 1)?;
+        start.push(0);
         let mut targets = Vec::new();
         let mut enters = Vec::new();
         let mut crossings = Vec::new();
@@ -690,31 +716,42 @@ impl<'a> Reader<'a> {
             for &child in model.step.of(node) {
                 work.one()?;
                 let child = context.map_or(child, |context| model.rewritten(context, child));
-                targets.push(self.id(class, child, work)?);
+                let id = self.id(class, child, work)?;
+                self.held.room(&mut targets, 1)?;
+                self.held.room(&mut enters, 1)?;
+                targets.push(id);
                 enters.push(-1);
             }
             if let Some(entry) = self.entry
                 && model.crossing[node as usize] != 0
             {
                 let into = model.subject_of[node as usize];
-                work.steps(enter_of(model, into).len())?;
+                let entering = enter_of(model, into);
+                work.steps(entering.len())?;
+                let _entered = work.take(size_of_val(entering))?;
                 for entered in entered_from(model, into, source, entry) {
                     if model.unresolved[entered as usize] != 0 {
+                        self.held.room(&mut entered_flagged, 1)?;
                         entered_flagged.push((next as i32, entered));
                     }
-                    let class = self.class(entered);
+                    let class = self.class(entered)?;
                     for &root in model.roots.of(entered) {
                         work.one()?;
+                        let id = self.id(class, root, work)?;
+                        self.held.room(&mut crossings, 1)?;
+                        self.held.room(&mut targets, 1)?;
+                        self.held.room(&mut enters, 1)?;
                         crossings.push((next as i32, targets.len()));
-                        targets.push(self.id(class, root, work)?);
+                        targets.push(id);
                         enters.push(entered);
                     }
                 }
             }
+            self.held.room(&mut start, 1)?;
             start.push(targets.len() as i32);
             next += 1;
         }
-        Ok(Graph {
+        let graph = Graph {
             states: self.states,
             edges: Lists { start, targets },
             enters,
@@ -723,7 +760,11 @@ impl<'a> Reader<'a> {
             crossings,
             flagged,
             entered: entered_flagged,
-        })
+        };
+        let mut held = self.held;
+        drop((self.ids, self.at, self.leaving));
+        held.shrink(graph.heap_bytes());
+        Ok((graph, held))
     }
 }
 
@@ -734,7 +775,7 @@ fn read(
     entry: Option<Entry>,
     split: &FxSet<Class>,
     work: &mut Work,
-) -> Done<(Graph, Components)> {
+) -> Done<(Graph, Components, Ticket)> {
     let reader = Reader {
         model,
         entry,
@@ -744,11 +785,11 @@ fn read(
         states: Vec::new(),
         at: FxMap::default(),
         leaving: Vec::new(),
+        held: work.ticket(),
     };
-    let graph = reader.read(from, sources, work)?;
-    work.steps(2 * (graph.states.len() + graph.edges.targets.len()))?;
-    let components = components_of(graph.states.len(), &graph.edges);
-    Ok((graph, components))
+    let (graph, mut held) = reader.read(from, sources, work)?;
+    let components = components_of(graph.states.len(), &graph.edges, 2, &mut held, work)?;
+    Ok((graph, components, held))
 }
 
 // Sharing on a cycle through a crossing would join states of different sources into one
@@ -774,20 +815,19 @@ fn crossed_cycles(graph: &Graph, components: &Components, work: &mut Work) -> Do
 
 impl Reading {
     /// `sources` ascending; a source of the walk's `into` kind stands for every source it
-    /// enters.
+    /// enters. The ticket counts the reading toward the run.
     pub fn read(
         model: &Model,
         from: i32,
         sources: &[i32],
         entry: Option<Entry>,
         work: &mut Work,
-    ) -> Done<Reading> {
+    ) -> Done<(Reading, Ticket)> {
         let mut split = FxSet::default();
         // Splitting a context-free class keeps its contexts below their shadows, which may
         // put them on a crossing cycle in turn.
         let (graph, mut components, mut reading) = loop {
-            let (graph, components) = read(model, from, sources, entry, &split, work)?;
-            let reading = work.take(graph.heap_bytes() + components.heap_bytes())?;
+            let (graph, components, reading) = read(model, from, sources, entry, &split, work)?;
             let found = crossed_cycles(&graph, &components, work)?;
             if found.is_empty() {
                 break (graph, components, reading);
@@ -804,33 +844,47 @@ impl Reading {
             entered: entering,
             ..
         } = graph;
+        let int = size_of::<i32>();
         work.steps(3 * states.len() + entering.len())?;
+        reading.add((states.len() + 1 + entering.len()) * int)?;
         let mut start = Vec::with_capacity(states.len() + 1);
         start.push(0);
         let mut at = 0;
         for state in 0..states.len() as i32 {
+            work.tick()?;
             at += entering[at..]
                 .iter()
                 .take_while(|&&(from, _)| from == state)
                 .count();
             start.push(at as i32);
         }
-        let mut entered = Lists {
-            start,
-            targets: entering.into_iter().map(|(_, source)| source).collect(),
-        };
-        let own = states
-            .iter()
-            .map(|&(class, _)| match classes[class].1 {
+        let mut targets = Vec::with_capacity(entering.len());
+        for &(_, source) in &entering {
+            work.tick()?;
+            targets.push(source);
+        }
+        let entering_bytes = entering.heap_bytes();
+        drop(entering);
+        reading.release(entering_bytes);
+        let mut entered = Lists { start, targets };
+        reading.add(2 * states.len() * int)?;
+        let mut own = Vec::with_capacity(states.len());
+        let mut nodes: Vec<i32> = Vec::with_capacity(states.len());
+        for &(class, node) in &states {
+            work.tick()?;
+            own.push(match classes[class].1 {
                 Class::Own(source) => source,
                 Class::Alike(..) => -1,
-            })
-            .collect();
-        let nodes: Vec<i32> = states.into_iter().map(|(_, node)| node).collect();
+            });
+            nodes.push(node);
+        }
+        let dropped = states.heap_bytes() + classes.heap_bytes();
+        drop((states, classes));
+        reading.release(dropped);
         let count = components.members.count();
         let total = edges.targets.len();
         work.steps(count + nodes.len() + total)?;
-        let mut lists = work.take(2 * (count + 1 + total) * size_of::<i32>())?;
+        let mut lists = work.take(2 * (count + 1 + total) * int)?;
         let mut leaving = Lists::default();
         let mut below = Lists::default();
         leaving.start.reserve_exact(count);
@@ -838,6 +892,7 @@ impl Reading {
         leaving.targets.reserve_exact(total);
         below.targets.reserve_exact(total);
         for component in 0..count as i32 {
+            work.tick()?;
             let from = leaving.targets.len();
             let out = components
                 .members
@@ -849,12 +904,15 @@ impl Reading {
             leaving.targets.extend(out);
             let out = &leaving.targets[from..];
             charge_sort(out.len(), work)?;
-            below.targets.extend(sorted_unique(out.iter().copied()));
+            let at = below.targets.len();
+            below.targets.extend_from_slice(out);
+            let distinct = sort_dedup(&mut below.targets[at..]);
+            below.targets.truncate(at + distinct);
             leaving.start.push(leaving.targets.len() as i32);
             below.start.push(below.targets.len() as i32);
         }
-        fit(&mut leaving.targets, &mut lists, work)?;
-        fit(&mut below.targets, &mut lists, work)?;
+        fit(&mut leaving.targets, &mut lists)?;
+        fit(&mut below.targets, &mut lists)?;
         for kept in [
             &mut edges.start,
             &mut edges.targets,
@@ -863,9 +921,9 @@ impl Reading {
             &mut components.members.targets,
             &mut entered.targets,
         ] {
-            fit(kept, &mut reading, work)?;
+            fit(kept, &mut reading)?;
         }
-        Ok(Reading {
+        let reading_of = Reading {
             nodes,
             own,
             edges,
@@ -876,7 +934,11 @@ impl Reading {
             below,
             flagged,
             entered,
-        })
+        };
+        let bytes = reading_of.heap_bytes();
+        reading.join(lists);
+        reading.shrink(bytes);
+        Ok((reading_of, reading))
     }
 
     fn component(&self, state: i32) -> usize {
@@ -885,43 +947,46 @@ impl Reading {
 }
 
 impl Relation {
-    /// `targets` ascending; `unresolved` is the walk's, ascending. A reading not `cached` is
-    /// the relation's to hold.
+    /// `targets` ascending; `unresolved` is the walk's, ascending. A reading the engine did not
+    /// keep comes with the ticket that counts it, which the relation holds.
     pub fn build(
         reading: Arc<Reading>,
-        cached: bool,
+        holding: Option<Ticket>,
         targets: &[i32],
         unresolved: &[i32],
         work: &mut Work,
     ) -> Done<Relation> {
         work.steps(targets.len())?;
+        let mut held = holding.unwrap_or_else(|| work.ticket());
+        let kept = held.bytes();
+        let nodes = reading.nodes.len();
+        let wanting = table_bytes_for::<i32>(targets.len());
+        held.resize(kept + wanting + nodes + size_of_val(targets))?;
         let wanted: FxSet<i32> = targets.iter().copied().collect();
         let hit = reaching(
             &reading.components,
             &reading.below,
             &reading.nodes,
             |node| wanted.contains(&node),
+            &mut held,
             work,
         )?;
+        drop(wanted);
         work.steps(reading.nodes.len())?;
-        let unresolved = reading
-            .nodes
-            .iter()
-            .map(|node| unresolved.binary_search(node).is_ok())
-            .collect();
+        let mut marked = Vec::with_capacity(nodes);
+        for node in &reading.nodes {
+            work.tick()?;
+            marked.push(unresolved.binary_search(node).is_ok());
+        }
         let mut relation = Relation {
             reading,
             targets: targets.to_vec(),
             hit,
-            unresolved,
-            held: work.ticket(),
+            unresolved: marked,
+            held,
         };
-        drop(wanted);
-        let mut bytes = relation.heap_bytes();
-        if !cached {
-            bytes += shared_bytes(&relation.reading);
-        }
-        relation.held.resize(work, bytes)?;
+        let bytes = kept + relation.heap_bytes();
+        relation.held.shrink(bytes);
         Ok(relation)
     }
 
@@ -943,16 +1008,19 @@ impl Relation {
     pub fn counts(&self, work: &mut Work) -> Done<Vec<(i32, i32, Count)>> {
         Ok(self
             .tally(work)?
+            .0
             .into_iter()
             .map(|(source, target, count, _)| (source, target, count))
             .collect())
     }
 
     // Per source and target with a path, the count of its paths and the most states one has.
-    fn tally(&self, work: &mut Work) -> Done<Vec<(i32, i32, Count, usize)>> {
-        let ending = self.ending(work)?;
-        let mut below = Below::new(self.leaving.count());
+    fn tally(&self, work: &mut Work) -> Done<(Tally, Ticket)> {
+        let mut scratch = work.ticket();
+        let ending = self.ending(&mut scratch, work)?;
+        let mut below = Below::new(self.leaving.count(), work)?;
         let mut found = Vec::new();
+        let mut held = work.ticket();
         for target in &self.targets {
             let ending = &ending[target];
             if ending.is_empty() {
@@ -962,23 +1030,24 @@ impl Relation {
             for (source, roots) in &self.roots {
                 let (total, most) = self.paths_from(roots, &below, work)?;
                 if !total.is_zero() {
+                    held.room(&mut found, 1)?;
+                    held.add(total.heap_bytes())?;
                     found.push((*source, *target, total, most));
                 }
             }
         }
         found.sort_unstable_by_key(|&(source, target, _, _)| (source, target));
-        Ok(found)
+        Ok((found, held))
     }
 
-    fn ending(&self, work: &mut Work) -> Done<FxMap<i32, Vec<usize>>> {
-        let mut ending: FxMap<i32, Vec<usize>> = self
-            .targets
-            .iter()
-            .map(|&target| (target, Vec::new()))
-            .collect();
+    fn ending(&self, held: &mut Ticket, work: &mut Work) -> Done<FxMap<i32, Vec<usize>>> {
+        let mut ending: FxMap<i32, Vec<usize>> = FxMap::default();
+        held.room(&mut ending, self.targets.len())?;
+        ending.extend(self.targets.iter().map(|&target| (target, Vec::new())));
         work.steps(self.nodes.len())?;
         for (at, node) in self.nodes.iter().enumerate() {
             if let Some(ending) = ending.get_mut(node) {
+                held.room(ending, 1)?;
                 ending.push(self.component(at as i32));
             }
         }
@@ -990,6 +1059,8 @@ impl Relation {
             own,
             count,
             longest,
+            held,
+            limbs,
         } = below;
         own.fill(0);
         for &component in ending {
@@ -997,6 +1068,22 @@ impl Relation {
         }
         for component in 0..self.leaving.count() {
             work.one()?;
+            let (summed, small) = self.leaving.of(component as i32).iter().fold(
+                (0, Some(own[component])),
+                |(summed, small), &to| match &count[to as usize] {
+                    Count::Small(value) => (
+                        summed + 1,
+                        small
+                            .map(|small| small + value)
+                            .filter(|&sum| sum <= MAX_SAFE_INTEGER),
+                    ),
+                    big => (summed + big.words(), None),
+                },
+            );
+            if small.is_none() {
+                // A sum has at most a word more than its addends together; two live while adding.
+                held.add(2 * (summed + 2) * size_of::<u64>())?;
+            }
             let mut total = Count::Small(own[component]);
             let mut below = 0;
             for &to in self.leaving.of(component as i32) {
@@ -1012,7 +1099,9 @@ impl Relation {
             } else {
                 self.components.members.of(component as i32).len() + below
             };
+            *limbs = *limbs + total.heap_bytes() - count[component].heap_bytes();
             count[component] = total;
+            held.shrink(count.len() * Below::PER_STATE + *limbs);
         }
         Ok(())
     }
@@ -1035,43 +1124,49 @@ impl Relation {
         Ok((total, most))
     }
 
-    /// Each walked source and node of a root state that starts a path.
-    pub fn rooted(&self, work: &mut Work) -> Done<Vec<(i32, i32)>> {
-        let mut found = Vec::new();
+    /// Visits each walked source and node of a root state that starts a path.
+    pub fn each_rooted(
+        &self,
+        work: &mut Work,
+        mut visit: impl FnMut(i32, i32) -> Done<()>,
+    ) -> Done<()> {
         for (_, roots) in &self.roots {
             work.steps(roots.len())?;
-            found.extend(
-                roots
-                    .iter()
-                    .filter(|&&(_, root)| self.on_path(root))
-                    .map(|&(walked, root)| (walked, self.nodes[root as usize])),
-            );
+            for &(walked, root) in roots {
+                if self.on_path(root) {
+                    visit(walked, self.nodes[root as usize])?;
+                }
+            }
         }
-        Ok(found)
+        Ok(())
     }
 
     /// The nodes of states with a path of 1 to `depth` edges to a target.
-    pub fn within(&self, depth: Option<f64>, work: &mut Work) -> Done<Vec<i32>> {
+    pub fn within(&self, depth: Option<f64>, work: &mut Work) -> Done<(Vec<i32>, Ticket)> {
         let (size, total) = (self.nodes.len(), self.edges.targets.len());
         work.steps(size + total)?;
-        let mut leading = work.take((2 * size + 1 + total) * size_of::<i32>())?;
-        let reversed = reverse_of(size, &self.edges);
-        leading.resize(work, reversed.heap_bytes())?;
+        let mut leading = work.ticket();
+        let reversed = reverse_of(size, &self.edges, &mut leading, work)?;
         self.near_targets(&reversed, depth, work)
     }
 
     /// The nodes of states with a path of 1 to `depth` edges from a target.
-    pub fn onward(&self, depth: Option<f64>, work: &mut Work) -> Done<Vec<i32>> {
+    pub fn onward(&self, depth: Option<f64>, work: &mut Work) -> Done<(Vec<i32>, Ticket)> {
         self.near_targets(&self.edges, depth, work)
     }
 
-    fn near_targets(&self, edges: &Lists, depth: Option<f64>, work: &mut Work) -> Done<Vec<i32>> {
+    fn near_targets(
+        &self,
+        edges: &Lists,
+        depth: Option<f64>,
+        work: &mut Work,
+    ) -> Done<(Vec<i32>, Ticket)> {
         let size = self.nodes.len();
         work.steps(2 * size + edges.targets.len() + self.targets.len())?;
-        let mut scratch = work.take(table_bytes::<i32>(self.targets.len()))?;
+        let mut scratch = work.take(table_bytes_for::<i32>(self.targets.len()))?;
         let targets: FxSet<i32> = self.targets.iter().copied().collect();
         let bytes = 2 * size * size_of::<u32>() + size + table_bytes::<i32>(targets.capacity());
-        scratch.resize(work, bytes)?;
+        scratch.resize(bytes)?;
         let mut distance = vec![NONE; size];
         let mut order: Vec<i32> = Vec::with_capacity(size);
         for (state, node) in self.nodes.iter().enumerate() {
@@ -1099,9 +1194,9 @@ impl Relation {
             }
         }
         drop((targets, distance, order));
-        scratch.resize(work, size)?;
+        scratch.resize(size)?;
         let count = found.iter().filter(|&&found| found).count();
-        let _near = work.take(count * size_of::<i32>())?;
+        let near_held = work.take(count * size_of::<i32>())?;
         let mut near = Vec::with_capacity(count);
         near.extend(
             self.nodes
@@ -1113,7 +1208,7 @@ impl Relation {
         charge_sort(count, work)?;
         near.sort_unstable();
         near.dedup();
-        Ok(near)
+        Ok((near, near_held))
     }
 
     pub fn sources(&self) -> Vec<i32> {
@@ -1134,11 +1229,25 @@ impl Relation {
         let mut reached: Held<Vec<i32>> = Held::with_capacity(size, work)?;
         for component in 0..size {
             let members = self.components.members.of(component as i32);
-            let mut found: Vec<i32> = members
-                .iter()
-                .filter(|&&member| self.unresolved[member as usize])
-                .map(|&member| self.nodes[member as usize])
-                .collect();
+            let most = members.len()
+                + members
+                    .iter()
+                    .map(|&member| self.entered.of(member).len())
+                    .sum::<usize>()
+                + self
+                    .below
+                    .of(component as i32)
+                    .iter()
+                    .map(|&to| reached[to as usize].len())
+                    .sum::<usize>();
+            let finding = work.take(most * size_of::<i32>())?;
+            let mut found: Vec<i32> = Vec::with_capacity(most);
+            found.extend(
+                members
+                    .iter()
+                    .filter(|&&member| self.unresolved[member as usize])
+                    .map(|&member| self.nodes[member as usize]),
+            );
             for &member in members {
                 work.steps(self.entered.of(member).len())?;
                 found.extend_from_slice(self.entered.of(member));
@@ -1149,7 +1258,7 @@ impl Relation {
                 found.extend_from_slice(&reached[to]);
             }
             work.steps(found.len() + members.len())?;
-            reached.push(sorted_unique(found), work)?;
+            reached.push_held(sorted_unique(found), finding)?;
         }
         let mut found = Held::with_capacity(self.roots.len(), work)?;
         for ((source, roots), flagged) in self.roots.iter().zip(&self.flagged) {
@@ -1168,7 +1277,7 @@ impl Relation {
                 unresolved,
                 incomplete,
             };
-            found.push(reach, work)?;
+            found.push(reach)?;
         }
         Ok(found)
     }
@@ -1207,7 +1316,7 @@ impl Relation {
                 + reads.heap_bytes()
                 + reached.heap_bytes()
         };
-        keeping.resize(work, held(summaries, &built, &roots_of, &reads, &reached))?;
+        keeping.resize(held(summaries, &built, &roots_of, &reads, &reached))?;
         let mut at = 0;
         while at < reads.len() {
             let read = reads[at];
@@ -1234,7 +1343,7 @@ impl Relation {
                     reads.push(into);
                 }
             }
-            keeping.resize(work, held(summaries, &built, &roots_of, &reads, &reached))?;
+            keeping.resize(held(summaries, &built, &roots_of, &reads, &reached))?;
         }
         charge_sort(reads.len(), work)?;
         reads.sort_unstable();
@@ -1302,7 +1411,7 @@ impl Relation {
                 work.one()?;
                 if across == read && self.on_path(to) && seen.insert(to) {
                     walk.push(to);
-                    spanning.resize(work, seen.heap_bytes() + walk.heap_bytes())?;
+                    spanning.resize(seen.heap_bytes() + walk.heap_bytes())?;
                 }
             }
         }
@@ -1315,7 +1424,7 @@ impl Relation {
         if states.windows(2).any(|pair| node(pair[0]) == node(pair[1])) {
             return crate::work::error("A read's block holds a node twice");
         }
-        spanning.resize(work, states.heap_bytes())?;
+        spanning.resize(states.heap_bytes())?;
         let (mut edges, mut crossings) = (Vec::new(), Vec::new());
         for (from, &state) in states.iter().enumerate() {
             for (_, to, across) in self.next(read, state) {
@@ -1332,10 +1441,8 @@ impl Relation {
                 } else {
                     crossings.push((from as u32, across, to));
                 }
-                spanning.resize(
-                    work,
-                    states.heap_bytes() + edges.heap_bytes() + crossings.heap_bytes(),
-                )?;
+                spanning
+                    .resize(states.heap_bytes() + edges.heap_bytes() + crossings.heap_bytes())?;
             }
         }
         charge_sort(edges.len(), work)?;
@@ -1349,36 +1456,55 @@ impl Relation {
 
     /// The states and edges of every source's graph to `targets`, a subset of the relation's,
     /// ascending, with the routes that enter each source.
-    pub fn explained(&self, targets: &[i32], work: &mut Work) -> Done<Explained> {
+    pub fn explained(&self, targets: &[i32], work: &mut Work) -> Done<(Explained, Ticket)> {
+        let mut scratch = work.ticket();
         let hit = reaching(
             &self.components,
             &self.below,
             &self.nodes,
             |node| targets.binary_search(&node).is_ok(),
+            &mut scratch,
             work,
         )?;
         let mut roots = Vec::new();
         let mut routes = Vec::new();
+        let mut routing = work.ticket();
         for (source, listed) in &self.roots {
             work.steps(listed.len())?;
             for &(read, root) in listed {
                 if hit[self.component(root)] {
+                    scratch.room(&mut roots, 1)?;
+                    routing.room(&mut routes, 1)?;
                     roots.push((read, root));
                     routes.push((read, Route::Source(*source)));
                 }
             }
         }
-        let (states, edges) = self.spanned(&hit, roots, work, |node, entered| {
-            routes.push((entered, Route::Crossing(node)));
-        })?;
+        let mut held = work.ticket();
+        let (states, edges) = self.spanned(
+            &hit,
+            roots,
+            &mut scratch,
+            &mut held,
+            work,
+            |node, entered| {
+                routing.room(&mut routes, 1)?;
+                routes.push((entered, Route::Crossing(node)));
+                Ok(())
+            },
+        )?;
+        held.join(routing);
         charge_sort(routes.len(), work)?;
         routes.sort_unstable();
         routes.dedup();
-        Ok(Explained {
-            states,
-            edges,
-            routes,
-        })
+        Ok((
+            Explained {
+                states,
+                edges,
+                routes,
+            },
+            held,
+        ))
     }
 
     // The states in components `hit` marks reachable from `roots`, in position order, and the
@@ -1388,45 +1514,55 @@ impl Relation {
         &self,
         hit: &[bool],
         roots: Vec<(i32, i32)>,
+        roots_held: &mut Ticket,
+        out: &mut Ticket,
         work: &mut Work,
-        mut crossed: impl FnMut(i32, i32),
+        mut crossed: impl FnMut(i32, i32) -> Done<()>,
     ) -> Done<SpannedGraph> {
-        let mut seen: FxSet<(i32, i32)> = roots.iter().copied().collect();
-        let mut walk: Vec<(i32, i32)> = seen.iter().copied().collect();
-        let mut spanning = work.take(seen.heap_bytes() + walk.heap_bytes())?;
+        let mut spanning = work.ticket();
+        let mut seen: FxSet<(i32, i32)> = FxSet::default();
+        spanning.room(&mut seen, roots.len())?;
+        seen.extend(roots.iter().copied());
+        let mut walk = roots;
+        walk.clear();
+        walk.extend(seen.iter().copied());
         while let Some((read, state)) = walk.pop() {
             for (_, to, read) in self.next(read, state) {
                 work.one()?;
-                if hit[self.component(to)] && seen.insert((read, to)) {
+                if hit[self.component(to)] && !seen.contains(&(read, to)) {
+                    spanning.room(&mut seen, 1)?;
+                    roots_held.room(&mut walk, 1)?;
+                    seen.insert((read, to));
                     walk.push((read, to));
-                    spanning.resize(work, seen.heap_bytes() + walk.heap_bytes())?;
                 }
             }
         }
-        drop(walk);
-        let mut ids: Vec<(i32, i32)> = seen.into_iter().collect();
-        spanning.resize(work, ids.heap_bytes())?;
+        let mut ids: Vec<(i32, i32)> = Vec::new();
+        spanning.room(&mut ids, seen.len())?;
+        ids.extend(seen.iter().copied());
+        drop(seen);
+        spanning.shrink(ids.heap_bytes());
         charge_sort(ids.len(), work)?;
         ids.sort_unstable_by_key(|&(read, state)| (read, self.nodes[state as usize]));
-        let index: FxMap<(i32, i32), usize> =
-            ids.iter().enumerate().map(|(at, &id)| (id, at)).collect();
-        let indexed = ids.heap_bytes() + index.heap_bytes();
-        spanning.resize(work, indexed)?;
+        let mut index: FxMap<(i32, i32), usize> = FxMap::default();
+        spanning.room(&mut index, ids.len())?;
+        index.extend(ids.iter().enumerate().map(|(at, &id)| (id, at)));
         let mut edges = Vec::new();
         for (from, &(read, state)) in ids.iter().enumerate() {
             for (edge, to, read) in self.next(read, state) {
                 work.one()?;
                 if let Some(&to) = index.get(&(read, to)) {
+                    out.room(&mut edges, 1)?;
                     edges.push((from, to));
-                    spanning.resize(work, indexed + edges.heap_bytes())?;
                     if self.enters[edge] != -1 {
-                        crossed(self.nodes[state as usize], read);
+                        crossed(self.nodes[state as usize], read)?;
                     }
                 }
             }
         }
         charge_sort(edges.len(), work)?;
         edges.sort_unstable();
+        out.add(ids.len() * size_of::<(i32, i32)>())?;
         let states = ids
             .iter()
             .map(|&(read, state)| (read, self.nodes[state as usize]))
@@ -1464,14 +1600,28 @@ fn rank_of(summary: &ReadSummary, state: i32) -> Done<u32> {
     }
 }
 
+fn sort_dedup(values: &mut [i32]) -> usize {
+    values.sort_unstable();
+    let mut kept = 0;
+    for at in 0..values.len() {
+        if kept == 0 || values[at] != values[kept - 1] {
+            values[kept] = values[at];
+            kept += 1;
+        }
+    }
+    kept
+}
+
 // Per component, whether it reaches a state whose node is a target.
 fn reaching(
     components: &Components,
     below: &Lists,
     nodes: &[i32],
     is_target: impl Fn(i32) -> bool,
+    held: &mut Ticket,
     work: &mut Work,
 ) -> Done<Vec<bool>> {
+    held.add(below.count())?;
     let mut hit = vec![false; below.count()];
     for component in 0..below.count() {
         let members = components.members.of(component as i32);
@@ -1532,13 +1682,13 @@ struct Routes {
 }
 
 impl Routes {
-    fn counted(&mut self, work: &mut Work) -> Done<()> {
+    fn counted(&mut self) -> Done<()> {
         let bytes = self.trees.bytes()
             + self.of_component.heap_bytes()
             + self.root.heap_bytes()
             + self.exits.heap_bytes()
             + self.exit_roots.heap_bytes();
-        self.held.resize(work, bytes)
+        self.held.resize(bytes)
     }
 
     fn exits(&self, state: i32) -> impl Iterator<Item = (usize, u32)> + '_ {
@@ -1618,20 +1768,20 @@ impl Relation {
 
     /// Per source and target with a path, its paths as places (§6) and their exact count.
     pub fn all(&self, work: &mut Work) -> Done<Placed> {
-        let tally = self.tally(work)?;
+        let (tally, mut tallied) = self.tally(work)?;
         let mut items = Held::with_capacity(tally.len(), work)?;
         let mut sources = Held::new(work);
         let mut counts = Counted::new(Counts::default(), work)?;
         for (source, target, count, _) in tally {
             if sources.last().is_none_or(|&(last, _)| last != source) {
-                sources.push((source, 0), work)?;
+                sources.push((source, 0))?;
             }
-            items.push(((sources.len() as u32 - 1, target), 0), work)?;
-            counts.update(work, |counts, _| {
-                counts.push(count);
-                Ok(())
-            })?;
+            items.push(((sources.len() as u32 - 1, target), 0))?;
+            let bytes = count.heap_bytes();
+            counts.grow(work, |counts, held, _| counts.push(count, held))?;
+            tallied.release(bytes);
         }
+        drop(tallied);
         let routes = self.routes(work)?;
         let is_target = |node| self.targets.binary_search(&node).is_ok();
         let reached = self.reached(&routes, is_target, work)?;
@@ -1642,7 +1792,7 @@ impl Relation {
         let groups = items.chunk_by_mut(|a, b| a.0.0 == b.0.0);
         for (group, (source, starts_end)) in groups.zip(&mut sources) {
             let first = placing.starts(&self.roots[self.at(*source)].1, work)?;
-            starts.extend_from_slice(&first, work)?;
+            starts.extend_from_slice(&first)?;
             let Ok(end) = u32::try_from(starts.len()) else {
                 return crate::work::error("More starts than an index can name");
             };
@@ -1651,13 +1801,13 @@ impl Relation {
                 item.1 = placing.places.len() as u32;
             }
         }
-        let (mut places, mut next, mut held) = placing.into_parts(work)?;
+        let (mut places, mut next, mut held) = placing.into_parts()?;
         drop(routes);
         let (mut starts, mut held_starts) = starts.into_parts();
-        fit(&mut places, &mut held, work)?;
-        fit(&mut next, &mut held, work)?;
-        fit(&mut starts, &mut held_starts, work)?;
-        fit(&mut sources, &mut held_sources, work)?;
+        fit(&mut places, &mut held)?;
+        fit(&mut next, &mut held)?;
+        fit(&mut starts, &mut held_starts)?;
+        fit(&mut sources, &mut held_sources)?;
         Ok(Placed {
             places,
             next,
@@ -1671,34 +1821,44 @@ impl Relation {
     /// Per source and target with a path, its first `cap` paths in path order (§4.4), as
     /// chains, bounded before any is listed (B3).
     pub fn shortest(&self, cap: usize, work: &mut Work) -> Done<Chained<(i32, i32)>> {
-        let tally = self.tally(work)?;
+        let (tally, tallied) = self.tally(work)?;
         afford(
             tally.iter().map(|(_, _, count, longest)| (count, *longest)),
             cap,
             work,
         )?;
         let mut shared = Shared::new(self, work)?;
-        let mut pairs: Vec<(i32, i32)> = tally
-            .iter()
-            .map(|&(source, target, _, _)| (target, source))
-            .collect();
+        let pairs = || -> Vec<(i32, i32)> {
+            tally
+                .iter()
+                .map(|&(source, target, _, _)| (target, source))
+                .collect()
+        };
+        let mut pairs = Counted::build(tally.len() * size_of::<(i32, i32)>(), pairs, work)?;
         drop(tally);
+        drop(tallied);
         charge_sort(pairs.len(), work)?;
-        pairs.sort_unstable();
+        pairs.update(work, |pairs, _| {
+            pairs.sort_unstable();
+            Ok(())
+        })?;
         let mut listing = Listing::new(pairs.len(), true, work)?;
         for group in pairs.chunk_by(|a, b| a.0 == b.0) {
             listing.chains.group();
             let target = group[0].0;
-            let lists: Vec<&[(i32, i32)]> = group
-                .iter()
-                .map(|&(_, source)| self.roots[self.at(source)].1.as_slice())
-                .collect();
+            let _lists = work.take(group.len() * size_of::<&[(i32, i32)]>())?;
+            let mut lists: Vec<&[(i32, i32)]> = Vec::with_capacity(group.len());
+            lists.extend(
+                group
+                    .iter()
+                    .map(|&(_, source)| self.roots[self.at(source)].1.as_slice()),
+            );
             let is_target = |node| node == target;
             let lister = Lister::new(self, &mut shared, is_target, cap, &lists, work)?;
             let mut suffixes = Suffixes::new(lister, work);
             for &(_, source) in group {
                 suffixes.paths(&self.roots[self.at(source)].1, &mut listing.chains, work)?;
-                listing.close((source, target), work)?;
+                listing.close((source, target))?;
             }
         }
         drop(shared);
@@ -1717,14 +1877,19 @@ impl Relation {
         by_source: bool,
         work: &mut Work,
     ) -> Done<Why> {
-        let ending = self.ending(work)?;
+        let mut scratch = work.ticket();
+        let ending = self.ending(&mut scratch, work)?;
         let mut merged = Vec::new();
         let sources: Vec<Partition> = if by_source {
+            scratch.add(self.roots.len() * size_of::<Partition>())?;
             self.roots
                 .iter()
                 .map(|(source, roots)| (Some(*source), roots.as_slice()))
                 .collect()
         } else {
+            let all = self.roots.iter().map(|(_, roots)| roots.len()).sum();
+            scratch.room(&mut merged, all)?;
+            scratch.add(size_of::<Partition>())?;
             merged.extend(
                 self.roots
                     .iter()
@@ -1735,7 +1900,7 @@ impl Relation {
             merged.dedup();
             vec![(None, merged.as_slice())]
         };
-        let mut below = Below::new(self.leaving.count());
+        let mut below = Below::new(self.leaving.count(), work)?;
         let mut ends = Vec::new();
         let mut partitions: Held<(u32, u32)> = Held::new(work);
         let mut totals = Counted::new(Counts::default(), work)?;
@@ -1743,6 +1908,12 @@ impl Relation {
         for (package, &(_, dependencies)) in packages.iter().enumerate() {
             work.steps(dependencies.len())?;
             ends.clear();
+            let ending_here = dependencies
+                .iter()
+                .filter_map(|dependency| ending.get(dependency))
+                .map(Vec::len)
+                .sum();
+            scratch.room(&mut ends, ending_here)?;
             ends.extend(
                 dependencies
                     .iter()
@@ -1759,12 +1930,9 @@ impl Relation {
                     continue;
                 }
                 bound.add(&count, longest);
-                partitions.push((package as u32, source as u32), work)?;
+                partitions.push((package as u32, source as u32))?;
                 if total {
-                    totals.update(work, |totals, _| {
-                        totals.push(count);
-                        Ok(())
-                    })?;
+                    totals.grow(work, |totals, held, _| totals.push(count, held))?;
                 }
             }
         }
@@ -1786,7 +1954,7 @@ impl Relation {
             for &(package, source) in group {
                 let (source, roots) = sources[source as usize];
                 suffixes.paths(roots, &mut listing.chains, work)?;
-                listing.close((packages[package as usize].0, source), work)?;
+                listing.close((packages[package as usize].0, source))?;
             }
         }
         drop(shared);
@@ -1799,9 +1967,12 @@ impl Relation {
     fn routes(&self, work: &mut Work) -> Done<Routes> {
         let count = self.below.count();
         let states = self.nodes.len();
+        let _depth = work.take(states * size_of::<u32>())?;
         let mut depth = vec![NONE; states];
-        let _depth = work.take(depth.heap_bytes())?;
         work.steps(2 * (states + self.edges.targets.len()))?;
+        let rooted: usize = self.roots.iter().map(|(_, roots)| roots.len()).sum();
+        let _entries =
+            work.take((rooted + self.edges.targets.len()) * size_of::<(usize, i32)>())?;
         let mut entries: Vec<(usize, i32)> = self
             .roots
             .iter()
@@ -1818,6 +1989,8 @@ impl Relation {
         charge_sort(entries.len(), work)?;
         entries.sort_unstable();
         entries.dedup();
+        let held = work
+            .take(count * size_of::<(u32, u32)>() + states * size_of::<u32>() + size_of::<i32>())?;
         let mut routes = Routes {
             trees: Trees::default(),
             of_component: vec![(0, 0); count],
@@ -1827,12 +2000,19 @@ impl Relation {
                 targets: Vec::new(),
             },
             exit_roots: Vec::new(),
-            held: work.ticket(),
+            held,
         };
         for &(component, entry) in &entries {
             let first = routes.trees.size() as u32;
             routes.root[entry as usize] = first;
-            self.tree(entry, |_, _| true, &mut depth, &mut routes.trees, work)?;
+            self.tree(
+                entry,
+                |_, _| true,
+                &mut depth,
+                &mut routes.trees,
+                &mut routes.held,
+                work,
+            )?;
             for &state in &routes.trees.order[first as usize..] {
                 depth[state as usize] = NONE;
             }
@@ -1842,20 +2022,22 @@ impl Relation {
                 span.0 = first;
             }
             span.1 = end;
-            routes.counted(work)?;
         }
+        routes.held.room(&mut routes.exits.start, states)?;
         for state in 0..states as i32 {
             let first = self.edges.start[state as usize] as usize;
             for (at, &to) in self.edges.of(state).iter().enumerate() {
                 let root = routes.root[to as usize];
                 if root != NONE && self.component(to) != self.component(state) {
+                    routes.held.room(&mut routes.exits.targets, 1)?;
+                    routes.held.room(&mut routes.exit_roots, 1)?;
                     routes.exits.targets.push((first + at) as i32);
                     routes.exit_roots.push(root);
                 }
             }
             routes.exits.start.push(routes.exits.targets.len() as i32);
         }
-        routes.counted(work)?;
+        routes.counted()?;
         Ok(routes)
     }
 
@@ -1867,14 +2049,18 @@ impl Relation {
         admits: impl Fn(u32, i32) -> bool,
         depth: &mut [u32],
         trees: &mut Trees,
+        held: &mut Ticket,
         work: &mut Work,
     ) -> Done<()> {
         let component = self.component(entry);
         let mut head = trees.size();
+        held.room(&mut trees.order, 1)?;
+        held.room(&mut trees.edge, 1)?;
         trees.order.push(entry);
         trees.edge.push(NONE);
         depth[entry as usize] = 0;
         let mut found = Vec::new();
+        let mut finding = work.ticket();
         while head < trees.size() {
             let state = trees.order[head];
             let next = depth[state as usize] + 1;
@@ -1882,6 +2068,7 @@ impl Relation {
             let out = self.edges.of(state);
             work.steps(out.len() + 1)?;
             found.clear();
+            finding.room(&mut found, out.len())?;
             for (at, &to) in out.iter().enumerate() {
                 if self.component(to) == component && depth[to as usize] == NONE && admits(next, to)
                 {
@@ -1895,6 +2082,8 @@ impl Relation {
             }
             charge_sort(found.len(), work)?;
             found.sort_unstable();
+            held.room(&mut trees.order, found.len())?;
+            held.room(&mut trees.edge, found.len())?;
             for &(_, _, at, to) in &found {
                 if depth[to as usize] == NONE {
                     depth[to as usize] = next;
@@ -1905,6 +2094,7 @@ impl Relation {
             if trees.size() >= NONE as usize {
                 return crate::work::error("More places than an index can name");
             }
+            held.room(&mut trees.kids, 1)?;
             trees.kids.push(trees.size() as u32);
             head += 1;
         }
@@ -1919,9 +2109,17 @@ impl Relation {
         work: &mut Work,
     ) -> Done<Vec<u64>> {
         work.steps(routes.trees.size())?;
-        let hit = reaching(&self.components, &self.below, &self.nodes, &is_target, work)?;
+        let mut held = work.ticket();
+        let hit = reaching(
+            &self.components,
+            &self.below,
+            &self.nodes,
+            &is_target,
+            &mut held,
+            work,
+        )?;
+        held.add(routes.trees.size().div_ceil(64) * size_of::<u64>())?;
         let mut reached = vec![0u64; routes.trees.size().div_ceil(64)];
-        let held = work.take(reached.heap_bytes())?;
         for (component, &(start, end)) in routes.of_component.iter().enumerate() {
             if !hit[component] {
                 continue;
@@ -1962,9 +2160,9 @@ struct Chains {
 }
 
 impl Chains {
-    fn counted(&mut self, work: &mut Work) -> Done<()> {
+    fn counted(&mut self) -> Done<()> {
         let bytes = self.chains.heap_bytes() + self.ids.allocation_size() + self.paths.heap_bytes();
-        self.held.resize(work, bytes)
+        self.held.resize(bytes)
     }
 
     fn group(&mut self) {
@@ -1975,6 +2173,7 @@ impl Chains {
 
     fn id(&mut self, chain: Chain, work: &mut Work) -> Done<u32> {
         work.one()?;
+        let grew = table_room(&self.ids, &mut self.held)?;
         let chains = &self.chains;
         let hash = FxBuildHasher.hash_one(chain);
         let vacant = match self.ids.entry(
@@ -1982,7 +2181,13 @@ impl Chains {
             |&id| chains[id as usize] == chain,
             |&id| FxBuildHasher.hash_one(chains[id as usize]),
         ) {
-            Slot::Occupied(found) => return Ok(*found.get()),
+            Slot::Occupied(found) => {
+                let id = *found.get();
+                if grew {
+                    self.counted()?;
+                }
+                return Ok(id);
+            }
             Slot::Vacant(vacant) => vacant,
         };
         let id = self.chains.len() as u32;
@@ -1990,15 +2195,16 @@ impl Chains {
             return crate::work::error("More chains than an id can name");
         }
         vacant.insert(id);
-        grow(&mut self.chains, 1);
+        grow(&mut self.chains, 1, &mut self.held)?;
         self.chains.push(chain);
-        self.counted(work).map(|()| id)
+        self.counted().map(|()| id)
     }
 
     fn path(&mut self, id: u32, copies: usize, work: &mut Work) -> Done<()> {
         work.steps(copies)?;
+        self.held.room(&mut self.paths, copies)?;
         self.paths.extend(std::iter::repeat_n(id, copies));
-        self.counted(work)
+        self.counted()
     }
 }
 
@@ -2018,7 +2224,7 @@ impl<K: HeapBytes> Listing<K> {
             paths: Vec::new(),
             held: work.ticket(),
         };
-        chains.counted(work)?;
+        chains.counted()?;
         let items = Vec::with_capacity(items);
         let held = work.take(items.heap_bytes())?;
         Ok(Listing {
@@ -2028,13 +2234,14 @@ impl<K: HeapBytes> Listing<K> {
         })
     }
 
-    fn close(&mut self, of: K, work: &mut Work) -> Done<()> {
+    fn close(&mut self, of: K) -> Done<()> {
         let Ok(end) = u32::try_from(self.chains.paths.len()) else {
             return crate::work::error("More paths than an index can name");
         };
         let start = self.items.last().map_or(0, |&(_, _, end)| end);
+        self.held.room(&mut self.items, 1)?;
         self.items.push((of, start, end));
-        self.held.resize(work, self.items.heap_bytes())
+        self.held.resize(self.items.heap_bytes())
     }
 
     // §6's numbering: items in order, each path from its last state back, each chain no
@@ -2056,7 +2263,6 @@ impl<K: HeapBytes> Listing<K> {
         let mut renamed = vec![NONE; chains.len()];
         let mut listed = Vec::with_capacity(paths.len());
         building.resize(
-            work,
             chains.heap_bytes() + renamed.heap_bytes() + paths.heap_bytes() + listed.heap_bytes(),
         )?;
         let mut next = 0u32;
@@ -2151,11 +2357,11 @@ impl<'a> Placing<'a> {
             found: Vec::new(),
             held: work.ticket(),
         };
-        placing.counted(work)?;
+        placing.counted()?;
         Ok(placing)
     }
 
-    fn counted(&mut self, work: &mut Work) -> Done<()> {
+    fn counted(&mut self) -> Done<()> {
         let bytes = self.reached.heap_bytes()
             + self.places.heap_bytes()
             + self.next.heap_bytes()
@@ -2164,18 +2370,18 @@ impl<'a> Placing<'a> {
             + self.open.capacity() * size_of::<Open>()
             + self.following.heap_bytes()
             + self.found.heap_bytes();
-        self.held.resize(work, bytes)
+        self.held.resize(bytes)
     }
 
     // The places and their next places, still counted by the ticket.
-    fn into_parts(self, work: &mut Work) -> Done<(Vec<Place>, Vec<u32>, Ticket)> {
+    fn into_parts(self) -> Done<(Vec<Place>, Vec<u32>, Ticket)> {
         let Placing {
             places,
             next,
             mut held,
             ..
         } = self;
-        held.resize(work, places.heap_bytes() + next.heap_bytes())?;
+        held.resize(places.heap_bytes() + next.heap_bytes())?;
         Ok((places, next, held))
     }
 
@@ -2226,10 +2432,13 @@ impl<'a> Placing<'a> {
                 let (read, _, route) = self.following[top.at];
                 top.at += 1;
                 match self.built(read, route) {
-                    Some(id) => self.found.push(id),
+                    Some(id) => {
+                        self.held.room(&mut self.found, 1)?;
+                        self.found.push(id);
+                    }
                     None => self.open(read, route, work)?,
                 }
-                self.counted(work)?;
+                self.counted()?;
                 continue;
             }
             let Open {
@@ -2239,16 +2448,18 @@ impl<'a> Placing<'a> {
             self.found.truncate(found);
             let following = self.open.last().map_or(0, |top| top.end);
             self.following.truncate(following);
+            table_room(&self.built, &mut self.held)?;
             let places = &self.places;
             self.built.insert_unique(
                 FxBuildHasher.hash_one((read, route)),
                 (route, id),
                 |&(r, id)| FxBuildHasher.hash_one((places[id as usize].read, r)),
             );
-            self.counted(work)?;
+            self.counted()?;
             if self.open.is_empty() {
                 return Ok(id);
             }
+            self.held.room(&mut self.found, 1)?;
             self.found.push(id);
         }
     }
@@ -2262,6 +2473,7 @@ impl<'a> Placing<'a> {
             work.one()?;
             if self.reaches(kid) {
                 let read = relation.read_across(trees.edge[kid as usize] as usize, read);
+                self.held.room(&mut self.following, 1)?;
                 self.following.push((read, self.node(kid), kid));
             }
         }
@@ -2269,11 +2481,13 @@ impl<'a> Placing<'a> {
             work.one()?;
             if self.reaches(root) {
                 let read = relation.read_across(at, read);
+                self.held.room(&mut self.following, 1)?;
                 self.following.push((read, self.node(root), root));
             }
         }
         charge_sort(self.following.len() - start, work)?;
         self.following[start..].sort_unstable();
+        self.held.room(&mut self.open, 1)?;
         self.open.push(Open {
             read,
             route,
@@ -2286,8 +2500,9 @@ impl<'a> Placing<'a> {
 
     fn close(&mut self, read: i32, route: u32, found: usize, work: &mut Work) -> Done<u32> {
         let node = self.node(route);
+        work.steps(self.found.len() - found + 1)?;
+        table_room(&self.ids, &mut self.held)?;
         let next = &self.found[found..];
-        work.steps(next.len() + 1)?;
         let (places, edges) = (&self.places, &self.next);
         let of = |id: u32| {
             let place = places[id as usize];
@@ -2311,8 +2526,10 @@ impl<'a> Placing<'a> {
             return crate::work::error("More places than an id can name");
         };
         vacant.insert(id);
-        grow(&mut self.next, next.len());
-        grow(&mut self.places, 1);
+        let more = next.len();
+        grow(&mut self.next, more, &mut self.held)?;
+        grow(&mut self.places, 1, &mut self.held)?;
+        let next = &self.found[found..];
         self.next.extend_from_slice(next);
         self.places.push(Place { read, node, end });
         Ok(id)
@@ -2386,7 +2603,7 @@ impl<'a> Suffixes<'a> {
             if listed == cap {
                 break;
             }
-            let suffix = self.suffix(starts[at].source, starts[at].place, size, work)?;
+            let suffix = self.suffix(starts[at].source, starts[at].place, size)?;
             let mut index = 0;
             while listed < cap && self.reach(suffix, index, chains, work)? {
                 let (id, copies) = self.suffixes[suffix].found[index];
@@ -2399,7 +2616,7 @@ impl<'a> Suffixes<'a> {
         Ok(())
     }
 
-    fn suffix(&mut self, source: i32, place: u32, size: u32, work: &mut Work) -> Done<usize> {
+    fn suffix(&mut self, source: i32, place: u32, size: u32) -> Done<usize> {
         let key = |suffix: &Suffix| (suffix.source, suffix.place, suffix.size);
         let suffixes = &self.suffixes;
         let vacant = match self.at.entry(
@@ -2425,16 +2642,16 @@ impl<'a> Suffixes<'a> {
             steps: None,
             found: Vec::new(),
         });
-        self.counted(work)?;
+        self.counted()?;
         Ok(at)
     }
 
-    fn counted(&mut self, work: &mut Work) -> Done<()> {
+    fn counted(&mut self) -> Done<()> {
         let bytes = self.at.allocation_size()
             + self.suffixes.capacity() * size_of::<Suffix>()
             + self.stack.heap_bytes()
             + self.within;
-        self.held.resize(work, bytes)
+        self.held.resize(bytes)
     }
 
     // Builds suffix `at` only as far as its `index`th chain.
@@ -2463,7 +2680,7 @@ impl<'a> Suffixes<'a> {
         let before = self.suffixes[at].bytes();
         let advanced = self.advanced(at, chains, work);
         self.within = self.within - before + self.suffixes[at].bytes();
-        self.counted(work)?;
+        self.counted()?;
         advanced
     }
 
@@ -2505,7 +2722,7 @@ impl<'a> Suffixes<'a> {
                 return Ok(Advance::Moved);
             };
             let inner = suffix.inner as usize;
-            let next = self.suffix(step.source, step.place, size - 1, work)?;
+            let next = self.suffix(step.source, step.place, size - 1)?;
             let found = &self.suffixes[next];
             if let Some(&(id, copies)) = found.found.get(inner) {
                 let id = chains.id(Chain::new(source, node, Some(id)), work)?;
@@ -2533,9 +2750,22 @@ impl<'a> Suffixes<'a> {
 }
 
 // By a quarter, not doubled: chains and places are most of what their answers hold.
-fn grow<T>(list: &mut Vec<T>, more: usize) {
+fn grow<T>(list: &mut Vec<T>, more: usize, held: &mut Ticket) -> Done<()> {
     if list.capacity() - list.len() < more {
-        list.reserve_exact((list.len() / 4).max(1024).max(more));
+        let add = (list.len() / 4).max(1024).max(more);
+        let had = list.capacity() * size_of::<T>();
+        held.add((list.len() + add) * size_of::<T>())?;
+        list.reserve_exact(add);
+        held.release(had);
+    }
+    Ok(())
+}
+
+// A table's next block, counted before an insert or lookup grows it; the caller's count settles it after.
+fn table_room<T>(table: &HashTable<T>, held: &mut Ticket) -> Done<bool> {
+    match grown_table(table.len(), table.capacity(), 1) {
+        Some(capacity) => held.add(table_bytes::<T>(capacity)).map(|()| true),
+        None => Ok(false),
     }
 }
 
@@ -2546,7 +2776,7 @@ fn targets_disjoint(
 ) -> Done<bool> {
     let mut targets: Held<i32> = Held::new(work);
     for group in partitions.chunk_by(|a, b| a.0 == b.0) {
-        targets.extend_from_slice(packages[group[0].0 as usize].1, work)?;
+        targets.extend_from_slice(packages[group[0].0 as usize].1)?;
     }
     charge_sort(targets.len(), work)?;
     let (mut targets, _counting) = targets.into_parts();
@@ -2575,19 +2805,20 @@ mod tests {
         targets: &[i32],
         work: &mut Work,
     ) -> Done<Relation> {
-        let reading = Reading::read(model, from, sources, None, work)?;
-        Relation::build(Arc::new(reading), false, targets, &[], work)
+        let (reading, held) = Reading::read(model, from, sources, None, work)?;
+        Relation::build(Arc::new(reading), Some(held), targets, &[], work)
     }
 
     #[test]
     fn charges_building_beyond_its_reading() {
         let spec = Spec::compile(ROUTES).expect("spec");
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
-        let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let (model, _held) =
+            Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
         let from = spec.walks[model.walk].from;
         let sources = [6, 7];
         let mut reading = unmetered();
-        let (graph, components) = read(
+        let (graph, components, _scratch) = read(
             &model,
             from,
             &sources,
@@ -2616,13 +2847,14 @@ mod tests {
     fn holds_the_scratch_of_finding_nearby_states() {
         let spec = Spec::compile(ROUTES).expect("spec");
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
-        let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let (model, _held) =
+            Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
         let from = spec.walks[model.walk].from;
         let relation = relation(&model, from, &[6, 7], &[2], &mut unmetered()).expect("build");
         let size = relation.nodes.len();
         let scratch = 9 * size;
         let reversed = 4 * (size + 1 + relation.edges.targets.len());
-        let held = |near: fn(&Relation, Option<f64>, &mut Work) -> Done<Vec<i32>>| {
+        let held = |near: super::Near| {
             let mut work = unmetered();
             near(&relation, None, &mut work).expect("near");
             work.stats().held
@@ -2635,7 +2867,8 @@ mod tests {
     fn places_each_read_s_paths_once_and_fails_past_its_budget() {
         let spec = Spec::compile(ROUTES).expect("spec");
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
-        let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let (model, _held) =
+            Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
         let from = spec.walks[model.walk].from;
         let mut work = unmetered();
         let relation = relation(&model, from, &[6, 7], &[0, 1, 2, 3], &mut work).expect("build");
@@ -2699,7 +2932,8 @@ mod tests {
         }"#;
         let spec = Spec::compile(ROUTES).expect("spec");
         let records = Records::parse(&spec, document).expect("records");
-        let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let (model, _held) =
+            Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
         let from = spec.walks[model.walk].from;
         let mut work = unmetered();
         let relation = relation(&model, from, &[9, 10], &[8], &mut work).expect("build");
@@ -2745,7 +2979,8 @@ mod tests {
     fn why_lists_a_chain_once_across_packages_sharing_a_dependency() {
         let spec = Spec::compile(ROUTES).expect("spec");
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
-        let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let (model, _held) =
+            Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
         let from = spec.walks[model.walk].from;
         let mut work = unmetered();
         let relation = relation(&model, from, &[6, 7], &[2, 3], &mut work).expect("build");

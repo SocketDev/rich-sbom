@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::util::bytes::{HeapBytes, exact, shared_bytes, table_bytes};
-use crate::util::hybrid::Chunks;
+use crate::util::bytes::{HeapBytes, exact, grown_table, shared_bytes, table_bytes};
+use crate::util::hybrid::{Chunk, Chunks, Words};
 use crate::util::js::number;
+use crate::util::lists::Pacer;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +107,7 @@ pub fn budget_error(operator: &str, limit: f64, budget: Budget) -> Fail {
 }
 
 const STEPS_PER_CLOCK: f64 = 4096.0;
+const TICKS_PER_CLOCK: u32 = STEPS_PER_CLOCK as u32;
 
 const MEMORY_FLOOR: f64 = 64e6;
 const MEMORY_CEILING: f64 = 500e6;
@@ -156,16 +158,15 @@ pub struct Work {
     pub operator: String,
     pub limit: f64,
     pub time_limit_ms: f64,
-    pub memory_limit: f64,
     pub spent: f64,
-    pub held: f64,
     pub built: f64,
-    logged: f64,
-    live: Arc<AtomicUsize>,
+    log: Ticket,
+    live: Arc<Live>,
     started: Instant,
     paused_ms: f64,
     paused_at: Option<Instant>,
     clock_at: f64,
+    ticks: u32,
     run: u64,
     wrote: FxHashMap<u64, Box<dyn Any + Send>>,
     chunks: Chunks,
@@ -176,6 +177,100 @@ fn millis(elapsed: Duration) -> f64 {
 }
 
 static RUNS: AtomicU64 = AtomicU64::new(0);
+
+/// What the run being metered counts at this moment, for an allocator to check its allocations against.
+#[cfg(feature = "measure")]
+pub mod audit {
+    use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+
+    pub(super) static LIVE: AtomicPtr<super::Live> = AtomicPtr::new(std::ptr::null_mut());
+    pub(super) static BUILT: AtomicUsize = AtomicUsize::new(0);
+
+    /// The longest stretches between two charges of steps, as where each charge was made and how much it charged.
+    pub struct Gap {
+        pub ms: f64,
+        pub from: &'static std::panic::Location<'static>,
+        pub charged: f64,
+        pub to: &'static std::panic::Location<'static>,
+        pub charging: f64,
+    }
+
+    struct Last {
+        at: std::time::Instant,
+        location: &'static std::panic::Location<'static>,
+        charged: f64,
+    }
+
+    static GAPS: std::sync::Mutex<(Option<Last>, Vec<Gap>)> =
+        std::sync::Mutex::new((None, Vec::new()));
+    pub static TIMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    const KEPT: usize = 6;
+
+    #[track_caller]
+    pub(super) fn stepped(count: f64) {
+        if !TIMING.load(Ordering::Relaxed) {
+            return;
+        }
+        let location = std::panic::Location::caller();
+        let at = std::time::Instant::now();
+        let mut gaps = GAPS.lock().expect("gaps");
+        let (last, kept) = &mut *gaps;
+        if let Some(last) = last {
+            let ms = at.duration_since(last.at).as_secs_f64() * 1000.0;
+            let least = kept.iter().map(|gap| gap.ms).fold(f64::INFINITY, f64::min);
+            if kept.len() < KEPT || ms > least {
+                let same = kept.iter().position(|gap| {
+                    std::ptr::eq(gap.from, last.location) && std::ptr::eq(gap.to, location)
+                });
+                let gap = Gap {
+                    ms,
+                    from: last.location,
+                    charged: last.charged,
+                    to: location,
+                    charging: count,
+                };
+                match same {
+                    Some(at) if kept[at].ms < ms => kept[at] = gap,
+                    Some(_) => {}
+                    None if kept.len() < KEPT => kept.push(gap),
+                    None => {
+                        let at = kept.iter().position(|gap| gap.ms == least).expect("kept");
+                        kept[at] = gap;
+                    }
+                }
+            }
+        }
+        *last = Some(Last {
+            at,
+            location,
+            charged: count,
+        });
+    }
+
+    /// The gaps since the last call, longest first.
+    pub fn gaps() -> Vec<Gap> {
+        let mut gaps = GAPS.lock().expect("gaps");
+        gaps.0 = None;
+        let mut kept = std::mem::take(&mut gaps.1);
+        kept.sort_by(|a, b| b.ms.total_cmp(&a.ms));
+        kept
+    }
+
+    /// The bytes the latest run counts, its own, its tickets' and the cache entries it built; none between runs.
+    ///
+    /// # Safety
+    ///
+    /// No run may end on another thread while this reads it.
+    pub unsafe fn counted() -> Option<usize> {
+        let live = LIVE.load(Ordering::Relaxed);
+        if live.is_null() {
+            return None;
+        }
+        // SAFETY: the run clears the pointer before its counter is freed, and the caller keeps it on this thread.
+        let live = unsafe { (*live).now() };
+        Some(live + BUILT.load(Ordering::Relaxed))
+    }
+}
 
 #[cfg(test)]
 pub fn unmetered() -> Work {
@@ -190,11 +285,40 @@ pub fn unmetered() -> Work {
     )
 }
 
+/// What a run holds, shared with its tickets so each can refuse before it counts more.
+#[derive(Debug)]
+struct Live {
+    // The tickets', then the run's own: its log and chunk table.
+    bytes: AtomicUsize,
+    own: AtomicUsize,
+    held: AtomicUsize,
+    limit: f64,
+    operator: String,
+}
+
+impl Live {
+    fn now(&self) -> usize {
+        self.bytes.load(Ordering::Relaxed) + self.own.load(Ordering::Relaxed)
+    }
+
+    /// Refuses `more` bytes that would take the run past its limit, else records the peak they make; the caller counts them.
+    fn admit(&self, more: usize) -> Done<()> {
+        let now = self.now() + more;
+        if now as f64 > self.limit {
+            return Err(budget_error(&self.operator, self.limit, Budget::Memory));
+        }
+        if now > self.held.load(Ordering::Relaxed) {
+            self.held.fetch_max(now, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
+
 /// Bytes a value takes from the run that made it, given back when the ticket
 /// is dropped.
 #[derive(Debug)]
 pub struct Ticket {
-    live: Arc<AtomicUsize>,
+    live: Arc<Live>,
     bytes: usize,
 }
 
@@ -203,32 +327,196 @@ impl Ticket {
         self.bytes
     }
 
-    pub fn resize(&mut self, work: &mut Work, bytes: usize) -> Done<()> {
-        if bytes == self.bytes {
+    /// Counts `bytes` from now, refusing before it counts more than the run's limit allows.
+    pub fn resize(&mut self, bytes: usize) -> Done<()> {
+        if bytes <= self.bytes {
+            self.shrink(bytes);
             return Ok(());
         }
-        match bytes > self.bytes {
-            true => self.live.fetch_add(bytes - self.bytes, Ordering::Relaxed),
-            false => self.live.fetch_sub(self.bytes - bytes, Ordering::Relaxed),
-        };
+        self.live.admit(bytes - self.bytes)?;
+        self.live
+            .bytes
+            .fetch_add(bytes - self.bytes, Ordering::Relaxed);
         self.bytes = bytes;
-        work.peaked()
+        Ok(())
+    }
+
+    pub fn add(&mut self, more: usize) -> Done<()> {
+        self.resize(self.bytes + more)
+    }
+
+    /// Room for `more` entries in `room`, which the ticket counts, counted
+    /// before it is made: the block a growth makes, and the one it leaves
+    /// while it copies.
+    pub fn room<R: Room>(&mut self, room: &mut R, more: usize) -> Done<()> {
+        let Some(capacity) = room.grown(more) else {
+            return Ok(());
+        };
+        let had = room.bytes_at(room.capacity());
+        let made = room.bytes_at(capacity);
+        let kept = self.bytes - had.min(self.bytes);
+        self.add(made)?;
+        room.grow_to(capacity);
+        let grown = room.bytes_at(room.capacity());
+        if grown > made {
+            self.add(grown - made)?;
+        }
+        self.shrink(kept + grown);
+        Ok(())
     }
 
     pub fn shrink(&mut self, bytes: usize) {
         if bytes < self.bytes {
-            self.live.fetch_sub(self.bytes - bytes, Ordering::Relaxed);
+            self.live
+                .bytes
+                .fetch_sub(self.bytes - bytes, Ordering::Relaxed);
             self.bytes = bytes;
         }
+    }
+
+    /// A ticket counting `bytes` more of the same run.
+    pub fn split(&self, bytes: usize) -> Done<Ticket> {
+        let mut ticket = Ticket {
+            live: self.live.clone(),
+            bytes: 0,
+        };
+        ticket.resize(bytes)?;
+        Ok(ticket)
+    }
+
+    /// Counts what `other` counted, which it no longer does.
+    pub fn join(&mut self, mut other: Ticket) {
+        debug_assert!(Arc::ptr_eq(&self.live, &other.live), "tickets of one run");
+        self.bytes += other.bytes;
+        other.bytes = 0;
+    }
+
+    pub fn release(&mut self, less: usize) {
+        self.shrink(self.bytes - less.min(self.bytes));
+    }
+}
+
+/// A collection a run grows, whose next block is known before it is made.
+pub trait Room {
+    fn capacity(&self) -> usize;
+
+    /// The capacity holding `more` entries more grows to, or none if it holds them.
+    fn grown(&self, more: usize) -> Option<usize>;
+
+    fn bytes_at(&self, capacity: usize) -> usize;
+
+    fn grow_to(&mut self, capacity: usize);
+}
+
+// Doubling, as `Vec` grows, so a list grown one entry at a time copies each entry a bounded number of times.
+fn doubled(len: usize, capacity: usize, more: usize) -> Option<usize> {
+    let need = len.checked_add(more).expect("a list within memory");
+    (need > capacity).then(|| need.max(2 * capacity).max(4))
+}
+
+impl<T> Room for Vec<T> {
+    fn capacity(&self) -> usize {
+        self.capacity()
+    }
+
+    fn grown(&self, more: usize) -> Option<usize> {
+        doubled(self.len(), self.capacity(), more)
+    }
+
+    fn bytes_at(&self, capacity: usize) -> usize {
+        capacity * size_of::<T>()
+    }
+
+    fn grow_to(&mut self, capacity: usize) {
+        self.reserve_exact(capacity - self.len());
+    }
+}
+
+impl<T: Ord> Room for std::collections::BinaryHeap<T> {
+    fn capacity(&self) -> usize {
+        self.capacity()
+    }
+
+    fn grown(&self, more: usize) -> Option<usize> {
+        doubled(self.len(), self.capacity(), more)
+    }
+
+    fn bytes_at(&self, capacity: usize) -> usize {
+        capacity * size_of::<T>()
+    }
+
+    fn grow_to(&mut self, capacity: usize) {
+        self.reserve_exact(capacity - self.len());
+    }
+}
+
+impl<K, V, S: BuildHasher> Room for HashMap<K, V, S>
+where
+    K: Eq + Hash,
+{
+    fn capacity(&self) -> usize {
+        self.capacity()
+    }
+
+    fn grown(&self, more: usize) -> Option<usize> {
+        grown_table(self.len(), self.capacity(), more)
+    }
+
+    fn bytes_at(&self, capacity: usize) -> usize {
+        table_bytes::<(K, V)>(capacity)
+    }
+
+    fn grow_to(&mut self, capacity: usize) {
+        self.reserve(capacity - self.len());
+    }
+}
+
+impl<T: Eq + Hash, S: BuildHasher> Room for std::collections::HashSet<T, S> {
+    fn capacity(&self) -> usize {
+        self.capacity()
+    }
+
+    fn grown(&self, more: usize) -> Option<usize> {
+        grown_table(self.len(), self.capacity(), more)
+    }
+
+    fn bytes_at(&self, capacity: usize) -> usize {
+        table_bytes::<T>(capacity)
+    }
+
+    fn grow_to(&mut self, capacity: usize) {
+        self.reserve(capacity - self.len());
+    }
+}
+
+/// A walk over a graph metered as a run's: `per` steps a node or edge, its
+/// scratch counted by `held`.
+pub struct Paced<'a> {
+    pub work: &'a mut Work,
+    pub held: &'a mut Ticket,
+    pub per: usize,
+}
+
+impl Pacer for Paced<'_> {
+    fn pay(&mut self, units: usize) -> Done<()> {
+        self.work.steps(self.per * units)
+    }
+
+    fn take(&mut self, bytes: usize) -> Done<()> {
+        self.held.add(bytes)
+    }
+
+    fn room(&mut self, list: &mut Vec<i32>) -> Done<()> {
+        self.held.room(list, 1)
     }
 }
 
 /// A list copied to fit, the copy counted by the ticket that counts the list while both live.
-pub fn fit<T: Copy>(list: &mut Vec<T>, ticket: &mut Ticket, work: &mut Work) -> Done<()> {
+pub fn fit<T: Copy>(list: &mut Vec<T>, ticket: &mut Ticket) -> Done<()> {
     if list.capacity() > list.len() {
         let before = ticket.bytes();
         let spare = (list.capacity() - list.len()) * size_of::<T>();
-        ticket.resize(work, before + list.len() * size_of::<T>())?;
+        ticket.resize(before + list.len() * size_of::<T>())?;
         exact(list);
         ticket.shrink(before - spare);
     }
@@ -237,7 +525,9 @@ pub fn fit<T: Copy>(list: &mut Vec<T>, ticket: &mut Ticket, work: &mut Work) -> 
 
 impl Drop for Ticket {
     fn drop(&mut self) {
-        self.live.fetch_sub(self.bytes, Ordering::Relaxed);
+        if self.bytes > 0 {
+            self.live.bytes.fetch_sub(self.bytes, Ordering::Relaxed);
+        }
     }
 }
 
@@ -267,6 +557,25 @@ struct Wrote<K> {
     grown: usize,
     built: Vec<K>,
     entered: FxHashSet<K>,
+}
+
+fn wrote_in<K: Eq + Hash + Send + 'static>(
+    wrote: &mut FxHashMap<u64, Box<dyn Any + Send>>,
+    cache: u64,
+    capacity: usize,
+) -> &mut Wrote<K> {
+    wrote
+        .entry(cache)
+        .or_insert_with(|| {
+            Box::new(Wrote::<K> {
+                capacity,
+                grown: capacity,
+                built: Vec::new(),
+                entered: FxHashSet::default(),
+            })
+        })
+        .downcast_mut()
+        .expect("a cache's keys are of one type")
 }
 
 impl<K: Eq + Hash, V> Cache<K, V> {
@@ -453,7 +762,6 @@ where
 /// A list whose bytes count toward the run that makes it, item by item as it grows.
 pub struct Held<T: HeapBytes> {
     items: Vec<T>,
-    within: usize,
     ticket: Ticket,
 }
 
@@ -461,7 +769,6 @@ impl<T: HeapBytes> Held<T> {
     pub fn new(work: &Work) -> Held<T> {
         Held {
             items: Vec::new(),
-            within: 0,
             ticket: work.ticket(),
         }
     }
@@ -471,24 +778,39 @@ impl<T: HeapBytes> Held<T> {
         let ticket = work.take(capacity * size_of::<T>())?;
         Ok(Held {
             items: Vec::with_capacity(capacity),
-            within: 0,
             ticket,
         })
     }
 
-    pub fn push(&mut self, item: T, work: &mut Work) -> Done<()> {
-        self.within += item.heap_bytes();
+    /// Adds `item`, whose own heap is the caller's to have counted until now.
+    pub fn push(&mut self, item: T) -> Done<()> {
+        self.ticket.room(&mut self.items, 1)?;
+        self.ticket.add(item.heap_bytes())?;
         self.items.push(item);
-        self.counted(work)
+        Ok(())
+    }
+
+    /// Adds the item `make` builds, its heap of `bytes` counted before it is built.
+    pub fn push_with(&mut self, bytes: usize, make: impl FnOnce() -> T) -> Done<()> {
+        let counted = self.ticket.split(bytes)?;
+        self.push_held(make(), counted)
+    }
+
+    /// Adds `item`, whose own heap `counted` counts until the list does.
+    pub fn push_held(&mut self, item: T, counted: Ticket) -> Done<()> {
+        self.ticket.room(&mut self.items, 1)?;
+        let (within, had) = (item.heap_bytes(), counted.bytes());
+        self.ticket.join(counted);
+        match within.checked_sub(had) {
+            Some(more) => self.ticket.add(more)?,
+            None => self.ticket.release(had - within),
+        }
+        self.items.push(item);
+        Ok(())
     }
 
     pub fn sort_unstable_by_key<B: Ord>(&mut self, key: impl FnMut(&T) -> B) {
         self.items.sort_unstable_by_key(key);
-    }
-
-    fn counted(&mut self, work: &mut Work) -> Done<()> {
-        self.ticket
-            .resize(work, self.items.capacity() * size_of::<T>() + self.within)
     }
 
     /// The list, no longer counted.
@@ -511,57 +833,47 @@ impl<T: HeapBytes> Deref for Held<T> {
 }
 
 impl<T: HeapBytes + Copy> Held<T> {
-    pub fn extend_from_slice(&mut self, items: &[T], work: &mut Work) -> Done<()> {
-        self.within += items.iter().map(HeapBytes::heap_bytes).sum::<usize>();
+    pub fn extend_from_slice(&mut self, items: &[T]) -> Done<()> {
+        self.ticket.room(&mut self.items, items.len())?;
+        self.ticket
+            .add(items.iter().map(HeapBytes::heap_bytes).sum::<usize>())?;
         self.items.extend_from_slice(items);
-        self.counted(work)
+        Ok(())
     }
 }
 
-/// Lists by key whose bytes count toward the run that makes them as they grow.
+/// Lists by key whose bytes count toward the run that makes them before they grow.
 pub struct Groups<K, V> {
     groups: FxHashMap<K, Vec<V>>,
-    within: usize,
     ticket: Ticket,
 }
 
-impl<K: HeapBytes + Eq + Hash, V: HeapBytes> Groups<K, V> {
+impl<K: Copy + Eq + Hash, V: Copy> Groups<K, V> {
     pub fn new(work: &Work) -> Groups<K, V> {
         Groups {
             groups: FxHashMap::default(),
-            within: 0,
             ticket: work.ticket(),
         }
     }
 
-    pub fn push<Q>(&mut self, key: &Q, value: V, work: &mut Work) -> Done<()>
-    where
-        K: Borrow<Q>,
-        Q: Eq + Hash + ToOwned<Owned = K> + ?Sized,
-    {
-        self.extend(key, [value], work)
+    pub fn push(&mut self, key: K, value: V) -> Done<()> {
+        self.extend(key, [value])
     }
 
-    pub fn extend<Q>(
-        &mut self,
-        key: &Q,
-        values: impl IntoIterator<Item = V>,
-        work: &mut Work,
-    ) -> Done<()>
+    pub fn extend<I>(&mut self, key: K, values: I) -> Done<()>
     where
-        K: Borrow<Q>,
-        Q: Eq + Hash + ToOwned<Owned = K> + ?Sized,
+        I: IntoIterator<Item = V>,
+        I::IntoIter: ExactSizeIterator,
     {
-        if !self.groups.contains_key(key) {
-            let key = key.to_owned();
-            self.within += key.heap_bytes();
+        let values = values.into_iter();
+        if !self.groups.contains_key(&key) {
+            self.ticket.room(&mut self.groups, 1)?;
             self.groups.insert(key, Vec::new());
         }
-        let group = self.groups.get_mut(key).expect("inserted above");
-        let had = group.heap_bytes();
+        let group = self.groups.get_mut(&key).expect("inserted above");
+        self.ticket.room(group, values.len())?;
         group.extend(values);
-        self.within += group.heap_bytes() - had;
-        self.counted(work)
+        Ok(())
     }
 
     /// Sorts each group and drops its repeats, which frees no room.
@@ -573,11 +885,6 @@ impl<K: HeapBytes + Eq + Hash, V: HeapBytes> Groups<K, V> {
             group.sort_unstable();
             group.dedup();
         }
-    }
-
-    fn counted(&mut self, work: &mut Work) -> Done<()> {
-        let slots = table_bytes::<(K, Vec<V>)>(self.groups.capacity());
-        self.ticket.resize(work, slots + self.within)
     }
 }
 
@@ -601,27 +908,79 @@ impl<T: HeapBytes> Counted<T> {
         Ok(Counted { value, ticket })
     }
 
+    /// The value `make` builds, its heap of at most `bytes` counted before it is built.
+    pub fn build(bytes: usize, make: impl FnOnce() -> T, work: &mut Work) -> Done<Counted<T>> {
+        let mut ticket = work.take(bytes)?;
+        let value = make();
+        ticket.resize(value.heap_bytes())?;
+        Ok(Counted { value, ticket })
+    }
+
+    /// Grows the value, whose growth `change` counts on the ticket before it makes it.
+    pub fn grow<R>(
+        &mut self,
+        work: &mut Work,
+        change: impl FnOnce(&mut T, &mut Ticket, &mut Work) -> Done<R>,
+    ) -> Done<R> {
+        let out = change(&mut self.value, &mut self.ticket, work)?;
+        self.ticket.resize(self.value.heap_bytes())?;
+        Ok(out)
+    }
+
+    /// Changes the value within room counted before; what it grows past that is counted after.
     pub fn update<R>(
         &mut self,
         work: &mut Work,
         change: impl FnOnce(&mut T, &mut Work) -> Done<R>,
     ) -> Done<R> {
-        let out = change(&mut self.value, work)?;
-        self.ticket.resize(work, self.value.heap_bytes())?;
-        Ok(out)
+        self.grow(work, |value, _, work| change(value, work))
+    }
+
+    /// Room for `more` entries, counted before it is made.
+    pub fn room(&mut self, more: usize) -> Done<()>
+    where
+        T: Room,
+    {
+        self.ticket.room(&mut self.value, more)
     }
 
     pub fn into_inner(self) -> T {
         self.value
     }
+
+    /// The value and the ticket that still counts it.
+    pub fn into_parts(self) -> (T, Ticket) {
+        (self.value, self.ticket)
+    }
 }
 
 impl<T: HeapBytes> Counted<Vec<T>> {
-    pub fn push(&mut self, item: T, work: &mut Work) -> Done<()> {
-        self.update(work, |items, _| {
-            items.push(item);
-            Ok(())
-        })
+    /// Adds `item`, whose own heap is the caller's to have counted until now.
+    pub fn push(&mut self, item: T) -> Done<()> {
+        self.room(1)?;
+        self.ticket.add(item.heap_bytes())?;
+        self.value.push(item);
+        Ok(())
+    }
+
+    /// At most `most` items, their room counted before it is made.
+    pub fn collect(
+        most: usize,
+        items: impl IntoIterator<Item = T>,
+        work: &mut Work,
+    ) -> Done<Counted<Vec<T>>> {
+        let mut list = Counted::new(Vec::new(), work)?;
+        list.extend(most, items)?;
+        Ok(list)
+    }
+
+    /// Adds at most `most` items, their room counted before it is made.
+    pub fn extend(&mut self, most: usize, items: impl IntoIterator<Item = T>) -> Done<()> {
+        self.room(most)?;
+        let before = self.value.len();
+        self.value.extend(items);
+        debug_assert!(self.value.len() - before <= most, "at most `most` items");
+        self.ticket.resize(self.value.heap_bytes())
     }
 }
 
@@ -643,16 +1002,24 @@ impl<T: HeapBytes> HeapBytes for Counted<T> {
 
 impl Work {
     pub fn new(operator: &str, meter: &Meter) -> Self {
-        Work {
+        let live = Arc::new(Live {
+            bytes: AtomicUsize::new(0),
+            own: AtomicUsize::new(0),
+            held: AtomicUsize::new(0),
+            limit: meter.memory_limit,
+            operator: operator.to_string(),
+        });
+        let work = Work {
             operator: operator.to_string(),
             limit: meter.budget,
             time_limit_ms: meter.time_limit_ms,
-            memory_limit: meter.memory_limit,
             spent: 0.0,
-            held: 0.0,
             built: 0.0,
-            logged: 0.0,
-            live: Arc::default(),
+            log: Ticket {
+                live: live.clone(),
+                bytes: 0,
+            },
+            live,
             started: meter.asked,
             paused_ms: 0.0,
             paused_at: None,
@@ -661,29 +1028,33 @@ impl Work {
             } else {
                 STEPS_PER_CLOCK
             },
+            ticks: TICKS_PER_CLOCK,
             run: RUNS.fetch_add(1, Ordering::Relaxed),
             wrote: FxHashMap::default(),
             chunks: Chunks::default(),
+        };
+        #[cfg(feature = "measure")]
+        {
+            audit::BUILT.store(0, Ordering::Relaxed);
+            audit::LIVE.store(Arc::as_ptr(&work.live).cast_mut(), Ordering::Relaxed);
         }
+        work
     }
+
+    #[cfg(feature = "measure")]
+    fn audited(&self) {
+        audit::BUILT.store(self.built as usize, Ordering::Relaxed);
+    }
+
+    #[cfg(not(feature = "measure"))]
+    fn audited(&self) {}
 
     fn wrote<K: Eq + Hash + Send + 'static>(
         &mut self,
         cache: u64,
         capacity: usize,
     ) -> &mut Wrote<K> {
-        self.wrote
-            .entry(cache)
-            .or_insert_with(|| {
-                Box::new(Wrote::<K> {
-                    capacity,
-                    grown: capacity,
-                    built: Vec::new(),
-                    entered: FxHashSet::default(),
-                })
-            })
-            .downcast_mut()
-            .expect("a cache's keys are of one type")
+        wrote_in(&mut self.wrote, cache, capacity)
     }
 
     fn wrote_in<K: 'static>(&self, cache: u64) -> Option<&Wrote<K>> {
@@ -704,18 +1075,17 @@ impl Work {
         wrote.grown = capacity;
     }
 
-    // The run holds its log of what it built until it ends.
     fn log_built<K: HeapBytes + Clone + Eq + Hash + Send + 'static>(
         &mut self,
         cache: u64,
         capacity: usize,
         key: &K,
     ) -> Done<()> {
-        let built = &mut self.wrote(cache, capacity).built;
-        let had = built.capacity();
-        built.push(key.clone());
-        let slots = (built.capacity() - had) * size_of::<K>();
-        self.log(slots + key.heap_bytes())
+        self.log_room(cache, capacity, key.heap_bytes(), |wrote: &mut Wrote<K>| {
+            &mut wrote.built
+        })?;
+        self.wrote(cache, capacity).built.push(key.clone());
+        Ok(())
     }
 
     fn log_entered<K: HeapBytes + Clone + Eq + Hash + Send + 'static>(
@@ -724,14 +1094,27 @@ impl Work {
         capacity: usize,
         key: &K,
     ) -> Done<()> {
-        let entered = &mut self.wrote(cache, capacity).entered;
-        if entered.contains(key) {
+        if self.wrote::<K>(cache, capacity).entered.contains(key) {
             return Ok(());
         }
-        let had = table_bytes::<K>(entered.capacity());
-        entered.insert(key.clone());
-        let slots = table_bytes::<K>(entered.capacity()) - had;
-        self.log(slots + key.heap_bytes())
+        self.log_room(cache, capacity, key.heap_bytes(), |wrote: &mut Wrote<K>| {
+            &mut wrote.entered
+        })?;
+        self.wrote(cache, capacity).entered.insert(key.clone());
+        Ok(())
+    }
+
+    // The run holds its log of what it built and entered until it ends.
+    fn log_room<K: Eq + Hash + Send + 'static, R: Room>(
+        &mut self,
+        cache: u64,
+        capacity: usize,
+        bytes: usize,
+        of: impl Fn(&mut Wrote<K>) -> &mut R,
+    ) -> Done<()> {
+        self.log
+            .room(of(wrote_in(&mut self.wrote, cache, capacity)), 1)?;
+        self.log.add(bytes)
     }
 
     pub fn run(&self) -> u64 {
@@ -742,7 +1125,7 @@ impl Work {
         Stats {
             ms: self.ms(),
             steps: self.spent,
-            held: self.held,
+            held: self.held(),
             built: self.built,
         }
     }
@@ -750,32 +1133,41 @@ impl Work {
     /// Counts a shared build the engine keeps: the engine's bytes, not the run's.
     pub fn keep(&mut self, bytes: usize) {
         self.built += bytes as f64;
+        self.audited();
     }
 
-    pub(crate) fn with_chunks<R>(&mut self, use_them: impl FnOnce(&mut Chunks) -> R) -> Done<R> {
-        let found = use_them(&mut self.chunks);
-        self.peaked()?;
+    /// The run's chunk of `words`, a new one's room counted first.
+    pub(crate) fn chunk(&mut self, words: &Words, count: u32) -> Done<Arc<Chunk>> {
+        let live = &self.live;
+        let (found, _) = self.chunks.get(words, count, |more| live.admit(more))?;
+        self.owned();
         Ok(found)
     }
 
     #[cfg(test)]
-    pub(crate) fn chunks(&mut self) -> &mut Chunks {
-        &mut self.chunks
+    pub(crate) fn chunks(&self) -> &Chunks {
+        &self.chunks
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holding(&self) -> f64 {
+        self.live.now() as f64
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prune_chunks(&mut self) {
+        self.chunks.prune();
+        self.owned();
     }
 
     // The run holds its chunk table until it ends, like its log.
-    fn own(&self) -> f64 {
-        self.logged + self.chunks.bytes() as f64
+    fn owned(&self) {
+        self.live.own.store(self.chunks.bytes(), Ordering::Relaxed);
+        self.audited();
     }
 
-    fn log(&mut self, bytes: usize) -> Done<()> {
-        let logged = self.logged + bytes as f64;
-        let own = self.own() + bytes as f64;
-        if own + self.live.load(Ordering::Relaxed) as f64 > self.memory_limit {
-            return Err(self.over_memory());
-        }
-        self.logged = logged;
-        self.peaked()
+    pub fn held(&self) -> f64 {
+        self.live.held.load(Ordering::Relaxed) as f64
     }
 
     /// Makes room for `more` entries, keeping the slots it adds and `bytes` besides.
@@ -800,39 +1192,36 @@ impl Work {
 
     pub fn take(&mut self, bytes: usize) -> Done<Ticket> {
         let mut ticket = self.ticket();
-        ticket.resize(self, bytes)?;
+        ticket.resize(bytes)?;
         Ok(ticket)
     }
 
-    fn peaked(&mut self) -> Done<()> {
-        let now = self.own() + self.live.load(Ordering::Relaxed) as f64;
-        self.held = self.held.max(now);
-        if now > self.memory_limit {
-            return Err(self.over_memory());
-        }
-        Ok(())
-    }
-
-    fn over_memory(&self) -> Fail {
-        budget_error(&self.operator, self.memory_limit, Budget::Memory)
-    }
-
     #[inline]
+    #[cfg_attr(feature = "measure", track_caller)]
     pub fn step(&mut self, count: f64) -> Done<()> {
-        self.spent += count;
-        if self.spent > self.limit || self.spent >= self.clock_at {
-            return self.check_budget();
+        #[cfg(feature = "measure")]
+        audit::stepped(count);
+        let spent = self.spent + count;
+        if spent > self.limit || spent >= self.clock_at {
+            return self.check_budget(count);
         }
+        self.spent = spent;
         Ok(())
     }
 
-    // Out of line, so the steps that pass both checks cost no call.
+    // Out of line, so the steps that pass both checks cost no call. Steps
+    // the budget left cannot pay are refused before their work, unspent.
     #[inline(never)]
-    fn check_budget(&mut self) -> Done<()> {
-        if self.spent > self.limit {
+    fn check_budget(&mut self, count: f64) -> Done<()> {
+        if self.spent + count > self.limit {
             return Err(budget_error(&self.operator, self.limit, Budget::Steps));
         }
+        self.spent += count;
         self.clock_at = self.spent + STEPS_PER_CLOCK;
+        self.check_clock()
+    }
+
+    fn check_clock(&mut self) -> Done<()> {
         if self.ms() > self.time_limit_ms {
             return Err(budget_error(
                 &self.operator,
@@ -843,12 +1232,37 @@ impl Work {
         Ok(())
     }
 
+    /// A unit of work that steps paid for in advance, so the clock is still read once per fixed amount of work.
     #[inline]
+    #[cfg_attr(feature = "measure", track_caller)]
+    pub fn tick(&mut self) -> Done<()> {
+        self.ticks -= 1;
+        if self.ticks == 0 {
+            return self.ticked();
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    #[cfg_attr(feature = "measure", track_caller)]
+    fn ticked(&mut self) -> Done<()> {
+        #[cfg(feature = "measure")]
+        audit::stepped(0.0);
+        self.ticks = TICKS_PER_CLOCK;
+        if self.time_limit_ms == f64::INFINITY {
+            return Ok(());
+        }
+        self.check_clock()
+    }
+
+    #[inline]
+    #[cfg_attr(feature = "measure", track_caller)]
     pub fn steps(&mut self, count: usize) -> Done<()> {
         self.step(count as f64)
     }
 
     #[inline]
+    #[cfg_attr(feature = "measure", track_caller)]
     pub fn one(&mut self) -> Done<()> {
         self.step(1.0)
     }
@@ -871,6 +1285,19 @@ impl Work {
 
     pub fn left(&self) -> f64 {
         (self.limit - self.spent).max(0.0)
+    }
+}
+
+#[cfg(feature = "measure")]
+impl Drop for Work {
+    fn drop(&mut self) {
+        let mine = Arc::as_ptr(&self.live).cast_mut();
+        let _ = audit::LIVE.compare_exchange(
+            mine,
+            std::ptr::null_mut(),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
     }
 }
 
@@ -898,12 +1325,12 @@ mod tests {
         let mut work = work(f64::INFINITY);
         let mut first = work.take(100).expect("take");
         let second = work.take(50).expect("take");
-        assert_eq!(work.held, 150.0);
+        assert_eq!(work.held(), 150.0);
         drop(second);
-        first.resize(&mut work, 120).expect("resize");
-        assert_eq!(work.held, 150.0);
-        first.resize(&mut work, 200).expect("resize");
-        assert_eq!(work.held, 200.0);
+        first.resize(120).expect("resize");
+        assert_eq!(work.held(), 150.0);
+        first.resize(200).expect("resize");
+        assert_eq!(work.held(), 200.0);
         drop(first);
         work.take(30).expect("take");
         assert_eq!(work.stats().held, 200.0);
@@ -916,6 +1343,68 @@ mod tests {
         assert!(work.take(41).is_err());
         drop(kept);
         assert!(work.take(100).is_ok());
+    }
+
+    #[test]
+    fn refuses_before_it_counts_past_the_limit() {
+        let mut work = work(100.0);
+        let _kept = work.take(60).expect("take");
+        assert!(work.take(41).is_err());
+        assert_eq!(work.held(), 60.0);
+    }
+
+    #[test]
+    fn counts_both_blocks_while_a_list_grows() {
+        let mut list: Vec<u64> = Vec::with_capacity(4);
+        list.extend([1, 2, 3, 4]);
+        let mut grown = work(f64::INFINITY);
+        let mut ticket = grown.take(32).expect("take");
+        ticket.room(&mut list, 1).expect("room");
+        assert_eq!((list.capacity(), ticket.bytes()), (8, 64));
+        assert_eq!(grown.held(), 96.0);
+        let mut list: Vec<u64> = Vec::with_capacity(4);
+        list.extend([1, 2, 3, 4]);
+        let mut tight = work(95.0);
+        let mut ticket = tight.take(32).expect("take");
+        assert!(ticket.room(&mut list, 1).is_err());
+        assert_eq!(
+            (list.capacity(), ticket.bytes(), tight.held()),
+            (4, 32, 32.0)
+        );
+    }
+
+    #[test]
+    fn refuses_steps_past_the_budget_unspent() {
+        let mut work = Work::new(
+            "test",
+            &Meter {
+                budget: 10.0,
+                time_limit_ms: f64::INFINITY,
+                memory_limit: f64::INFINITY,
+                asked: Instant::now(),
+            },
+        );
+        work.steps(7).expect("steps");
+        assert!(work.steps(4).is_err());
+        assert_eq!(work.stats().steps, 7.0);
+        work.steps(3).expect("steps");
+    }
+
+    #[test]
+    fn reads_the_clock_once_per_fixed_number_of_ticks() {
+        let mut work = Work::new(
+            "test",
+            &Meter {
+                budget: f64::INFINITY,
+                time_limit_ms: 0.0,
+                memory_limit: f64::INFINITY,
+                asked: Instant::now() - std::time::Duration::from_millis(1),
+            },
+        );
+        for _ in 1..super::TICKS_PER_CLOCK {
+            work.tick().expect("tick");
+        }
+        assert!(work.tick().is_err());
     }
 
     #[test]
@@ -1005,7 +1494,7 @@ mod tests {
             for key in 0..40 {
                 cache.keep(&mut retry, key, key, 0).expect("keep");
             }
-            (retry.held, retry.built, cache.slot_bytes())
+            (retry.held(), retry.built, cache.slot_bytes())
         };
         assert_eq!(retried(true), retried(false));
     }
@@ -1123,7 +1612,7 @@ mod tests {
         let mut cache: Cache<String, u32> = Cache::default();
         let mut work = work(1.0);
         assert!(cache.keep(&mut work, "key".into(), 1, 0).is_err());
-        assert_eq!((work.held, work.built), (0.0, 0.0));
+        assert_eq!((work.held(), work.built), (0.0, 0.0));
         assert!(!cache.contains_key("key"));
         cache.drop_run(&work);
     }
@@ -1135,7 +1624,7 @@ mod tests {
         let key = "a long enough key to own heap bytes".to_string();
         let bytes = key.heap_bytes();
         cache.keep(&mut logged, key, 1, 0).expect("keep");
-        assert!(logged.held >= bytes as f64);
+        assert!(logged.held() >= bytes as f64);
         assert!(logged.built >= bytes as f64);
     }
 
@@ -1148,7 +1637,7 @@ mod tests {
         second.take(5).expect("take");
         drop(ticket);
         assert_eq!(second.take(0).map(|ticket| ticket.bytes()).ok(), Some(0));
-        assert_eq!(second.held, 5.0);
+        assert_eq!(second.held(), 5.0);
     }
 
     #[test]

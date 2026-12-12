@@ -2,7 +2,7 @@ use crate::query::model::{Model, NONE};
 use crate::util::bytes::HeapBytes;
 pub use crate::util::lists::Lists;
 use crate::util::order::NodeOrder;
-use crate::work::{Done, Work};
+use crate::work::{Done, Ticket, Work};
 
 const ABSENT: i32 = -2;
 const MANY: i32 = -1;
@@ -37,7 +37,7 @@ impl Replace {
         Replace(sorted)
     }
 
-    pub fn nodes(&self) -> impl Iterator<Item = i32> + '_ {
+    pub fn nodes(&self) -> impl ExactSizeIterator<Item = i32> + '_ {
         self.0.iter().map(|&(from, _)| from)
     }
 
@@ -61,14 +61,17 @@ fn cut_at(cut: Option<&[u8]>, node: i32) -> bool {
 struct Marks {
     marks: Vec<u32>,
     tag: u32,
+    _held: Ticket,
 }
 
 impl Marks {
-    fn new(size: usize) -> Self {
-        Marks {
+    fn new(size: usize, work: &mut Work) -> Done<Self> {
+        let held = work.take(size * size_of::<u32>())?;
+        Ok(Marks {
             marks: vec![0; size],
             tag: 0,
-        }
+            _held: held,
+        })
     }
 
     fn next(&mut self) {
@@ -104,15 +107,17 @@ struct Marked {
     marks: Marks,
     list: Vec<i32>,
     order: NodeOrder,
+    held: Ticket,
 }
 
 impl Marked {
-    fn new(size: usize) -> Self {
-        Marked {
-            marks: Marks::new(size),
+    fn new(size: usize, work: &mut Work) -> Done<Self> {
+        Ok(Marked {
+            marks: Marks::new(size, work)?,
             list: Vec::new(),
             order: NodeOrder::new(size),
-        }
+            held: work.ticket(),
+        })
     }
 
     fn begin(&mut self) {
@@ -120,14 +125,18 @@ impl Marked {
         self.list.clear();
     }
 
-    fn add(&mut self, node: i32) {
+    fn add(&mut self, node: i32) -> Done<()> {
         if self.marks.mark(node) {
+            self.held.room(&mut self.list, 1)?;
             self.list.push(node);
         }
+        Ok(())
     }
 
-    fn sort(&mut self) {
+    fn sort(&mut self) -> Done<()> {
+        self.held.add(self.order.scratch(self.list.len()))?;
         self.order.sort(&mut self.list);
+        Ok(())
     }
 }
 
@@ -136,6 +145,7 @@ impl Marked {
 struct Below {
     of: Vec<u32>,
     sets: Vec<Vec<i32>>,
+    held: Ticket,
 }
 
 impl Below {
@@ -152,10 +162,13 @@ impl Below {
         }
     }
 
-    fn add_to(&self, set: i32, found: &mut Marked) {
+    fn add_to(&self, set: i32, found: &mut Marked) -> Done<()> {
         if let Ok(set) = usize::try_from(set) {
-            self.sets[set].iter().for_each(|&target| found.add(target));
+            for &target in &self.sets[set] {
+                found.add(target)?;
+            }
         }
+        Ok(())
     }
 }
 
@@ -172,6 +185,7 @@ struct Scratch {
     seen: Marks,
     found: Marked,
     stack: Vec<i32>,
+    held: Ticket,
 }
 
 pub struct Hits {
@@ -186,24 +200,29 @@ fn found_by(identity: i32, found: &mut Marked, work: &mut Work, visit: &mut Visi
     if found.list.is_empty() {
         return Ok(());
     }
-    found.sort();
+    found.sort()?;
     visit(work, identity, &found.list)
 }
 
 impl Model {
-    pub fn hits(&self, targets: &[i32], work: &mut Work) -> Done<Hits> {
+    /// The hits, and the ticket that counts them toward the run.
+    pub fn hits(&self, targets: &[i32], work: &mut Work) -> Done<(Hits, Ticket)> {
         let mut hits = Hits {
             identities: Vec::new(),
             start: vec![0],
             targets: Vec::new(),
         };
+        let mut held = work.take(hits.heap_bytes())?;
         self.each_hit(targets, work, &mut |_, identity, found| {
+            held.room(&mut hits.identities, 1)?;
+            held.room(&mut hits.targets, found.len())?;
+            held.room(&mut hits.start, 1)?;
             hits.identities.push(identity);
             hits.targets.extend_from_slice(found);
             hits.start.push(hits.targets.len() as i32);
             Ok(())
         })?;
-        Ok(hits)
+        Ok((hits, held))
     }
 
     /// Visits each identity that reaches a target with the targets it
@@ -214,17 +233,18 @@ impl Model {
         }
         let size = self.step.count();
         let mut scratch = Scratch {
-            is_target: Marks::new(size),
-            seen: Marks::new(size),
-            found: Marked::new(size),
+            is_target: Marks::new(size, work)?,
+            seen: Marks::new(size, work)?,
+            found: Marked::new(size, work)?,
             stack: Vec::new(),
+            held: work.ticket(),
         };
         scratch.is_target.next();
         for &target in targets {
             scratch.is_target.mark(target);
         }
         let full = self.side(&self.full, None, targets, &scratch.is_target, work)?;
-        let (plain, rewritten) = self.identities_reaching(&full.cone.list);
+        let (plain, rewritten, _reaching) = self.identities_reaching(&full.cone.list, work)?;
         work.steps(plain.len() + rewritten.len())?;
         for &identity in &plain {
             scratch.seen.next();
@@ -241,8 +261,9 @@ impl Model {
         }
         let is_from = Some(self.is_from.as_slice());
         let cut = self.side(&self.cut, is_from, targets, &scratch.is_target, work)?;
-        let mut visited = Marks::new(self.cut.members.start.len());
+        let mut visited = Marks::new(self.cut.members.start.len(), work)?;
         let mut pending = Vec::new();
+        let mut pending_held = work.ticket();
         let unreplaced = Replace::default();
         for &identity in &rewritten {
             let context = at(&self.identity_context, identity).unwrap_or(0);
@@ -255,6 +276,7 @@ impl Model {
             visited.next();
             let mut enter = |node: i32, pending: &mut Vec<i32>, work: &mut Work| {
                 if visited.mark(self.cut.of(node)) {
+                    pending_held.room(pending, 1)?;
                     pending.push(node);
                     return work.steps(1);
                 }
@@ -295,11 +317,21 @@ impl Model {
         Ok(())
     }
 
-    fn identities_reaching(&self, nodes: &[i32]) -> (Vec<i32>, Vec<i32>) {
+    fn identities_reaching(
+        &self,
+        nodes: &[i32],
+        work: &mut Work,
+    ) -> Done<(Vec<i32>, Vec<i32>, Ticket)> {
         let mut plain = Vec::new();
         let mut rewritten = Vec::new();
+        let mut held = work.ticket();
         for &node in nodes {
-            for &source in self.root_listers.of(node) {
+            work.tick()?;
+            let listers = self.root_listers.of(node);
+            let replacing = self.replacing_to.of(node);
+            held.room(&mut plain, listers.len())?;
+            held.room(&mut rewritten, listers.len() + replacing.len())?;
+            for &source in listers {
                 let identity = at(&self.identity_of, source).unwrap_or(-1);
                 if at(&self.identity_context, identity) == Some(0) {
                     plain.push(identity);
@@ -307,13 +339,13 @@ impl Model {
                     rewritten.push(identity);
                 }
             }
-            rewritten.extend_from_slice(self.replacing_to.of(node));
+            rewritten.extend_from_slice(replacing);
         }
         for list in [&mut plain, &mut rewritten] {
             list.sort_unstable();
             list.dedup();
         }
-        (plain, rewritten)
+        Ok((plain, rewritten, held))
     }
 
     fn side<'a>(
@@ -335,10 +367,10 @@ impl Model {
     }
 
     fn cone(&self, targets: &[i32], cut: Option<&[u8]>, work: &mut Work) -> Done<Marked> {
-        let mut cone = Marked::new(self.step.count());
+        let mut cone = Marked::new(self.step.count(), work)?;
         cone.begin();
         for &target in targets {
-            cone.add(target);
+            cone.add(target)?;
         }
         let mut next = 0;
         while let Some(&node) = cone.list.get(next) {
@@ -349,7 +381,7 @@ impl Model {
             let sources = self.reverse_step.of(node);
             work.steps(sources.len() + 1)?;
             for &source in sources {
-                cone.add(source);
+                cone.add(source)?;
             }
         }
         Ok(cone)
@@ -363,13 +395,16 @@ impl Model {
         cut: Option<&[u8]>,
         work: &mut Work,
     ) -> Done<Below> {
+        let count = components.members.count();
+        let mut held = work.take(cone.list.len() * size_of::<i32>())?;
         let mut order: Vec<i32> = cone.list.iter().map(|&node| components.of(node)).collect();
         order.sort_unstable();
         order.dedup();
         work.steps(order.len())?;
         let mut budget = 8 * (cone.list.len() as i64 + 1) + 64;
         let mut below = Below {
-            of: vec![0; components.members.count()],
+            held: work.take(count * size_of::<u32>())?,
+            of: vec![0; count],
             sets: Vec::new(),
         };
         let mut own = Vec::new();
@@ -378,7 +413,9 @@ impl Model {
             own.clear();
             sets.clear();
             for &member in components.members.of(component) {
+                work.tick()?;
                 if is_target.has(member) {
+                    held.room(&mut own, 1)?;
                     own.push(member);
                 }
                 for &target in self.step.of(member) {
@@ -389,6 +426,7 @@ impl Model {
                     if child != component {
                         let known = below.get(child);
                         if known != ABSENT && !sets.contains(&known) {
+                            held.room(&mut sets, 1)?;
                             sets.push(known);
                         }
                     }
@@ -414,6 +452,8 @@ impl Model {
                     MANY
                 } else {
                     budget -= cost as i64;
+                    below.held.room(&mut below.sets, 1)?;
+                    below.held.add(cost * size_of::<i32>())?;
                     let mut union = Vec::with_capacity(cost);
                     union.extend_from_slice(&own);
                     for &set in &sets {
@@ -435,10 +475,10 @@ impl Model {
     fn collect(&self, side: &Side, root: i32, scratch: &mut Scratch, work: &mut Work) -> Done<()> {
         let known = side.below.get(side.components.of(root));
         if known != MANY {
-            side.below.add_to(known, &mut scratch.found);
-            return Ok(());
+            return side.below.add_to(known, &mut scratch.found);
         }
         scratch.stack.clear();
+        scratch.held.room(&mut scratch.stack, 1)?;
         scratch.stack.push(root);
         while let Some(node) = scratch.stack.pop() {
             if scratch.seen.has(node) {
@@ -447,11 +487,11 @@ impl Model {
             scratch.seen.mark(node);
             work.steps(1)?;
             if scratch.is_target.has(node) {
-                scratch.found.add(node);
+                scratch.found.add(node)?;
             }
             let set = side.below.get(side.components.of(node));
             if set != MANY && node != root {
-                side.below.add_to(set, &mut scratch.found);
+                side.below.add_to(set, &mut scratch.found)?;
                 continue;
             }
             for &child in self.step.of(node) {
@@ -459,6 +499,7 @@ impl Model {
                     && !cut_at(side.cut, child)
                     && !scratch.seen.has(child)
                 {
+                    scratch.held.room(&mut scratch.stack, 1)?;
                     scratch.stack.push(child);
                 }
             }

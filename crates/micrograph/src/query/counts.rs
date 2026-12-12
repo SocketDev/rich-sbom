@@ -3,7 +3,7 @@ use std::fmt;
 use num_bigint::BigUint;
 
 use crate::util::bytes::HeapBytes;
-use crate::work::Work;
+use crate::work::{Done, Ticket, Work};
 
 pub use crate::util::js::MAX_SAFE_INTEGER;
 
@@ -92,15 +92,29 @@ pub struct Counts {
 const BIG: u64 = 1 << 63;
 
 impl Counts {
-    pub fn push(&mut self, count: Count) {
+    /// Adds `count`, its room and its limbs counted on `held`, a promoted
+    /// count's before it is made.
+    pub fn push(&mut self, count: Count, held: &mut Ticket) -> Done<()> {
+        held.room(&mut self.words, 1)?;
         let big = match count {
-            Count::Small(small) if small & BIG == 0 => return self.words.push(small),
-            Count::Small(small) => BigUint::from(small),
-            Count::Big(big) => big,
+            Count::Small(small) if small & BIG == 0 => {
+                self.words.push(small);
+                return Ok(());
+            }
+            Count::Small(small) => {
+                held.add(size_of::<u64>())?;
+                BigUint::from(small)
+            }
+            Count::Big(big) => {
+                held.add(limb_bytes(&big))?;
+                big
+            }
         };
+        held.room(&mut self.big, 1)?;
         self.within += limb_bytes(&big);
         self.words.push(BIG | self.big.len() as u64);
         self.big.push(big);
+        Ok(())
     }
 
     pub fn get(&self, at: usize) -> Count {

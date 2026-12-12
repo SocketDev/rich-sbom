@@ -29,6 +29,48 @@ impl Handles {
     }
 }
 
+// JSON written into a buffer whose growth, and `spare` bytes past it, the ticket counts first.
+struct Counting<'a> {
+    out: &'a mut Vec<u8>,
+    ticket: &'a mut Ticket,
+    spare: usize,
+    refused: Option<Fail>,
+}
+
+impl std::io::Write for Counting<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if let Err(fail) = self.ticket.room(self.out, bytes.len() + self.spare) {
+            self.refused = Some(fail);
+            return Err(std::io::Error::other("memory"));
+        }
+        self.out.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Writes `value` into `out`, counting its growth on `ticket` first: the refusal if it cannot.
+fn counted_json<T: Serialize + ?Sized>(
+    out: &mut Vec<u8>,
+    ticket: &mut Ticket,
+    spare: usize,
+    value: &T,
+) -> Done<()> {
+    let mut counting = Counting {
+        out,
+        ticket,
+        spare,
+        refused: None,
+    };
+    match serde_json::to_writer(&mut counting, value) {
+        Ok(()) => Ok(()),
+        Err(_) => Err(counting.refused.expect("a value is JSON")),
+    }
+}
+
 /// An items chunk's JSON as it is written, each element charged a step and
 /// its bytes held by the run.
 pub struct Writer<'a> {
@@ -40,6 +82,7 @@ pub struct Writer<'a> {
     closing: &'static str,
     largest: usize,
     kept: usize,
+    refused: Option<Fail>,
 }
 
 impl<'a> Writer<'a> {
@@ -60,6 +103,7 @@ impl<'a> Writer<'a> {
             closing,
             largest,
             kept: 0,
+            refused: None,
         }
     }
 
@@ -80,7 +124,7 @@ impl<'a> Writer<'a> {
         let (mut written, mut bytes) = (0, 0usize);
         if let Some(item) = carried.take() {
             self.start(true);
-            self.out.extend_from_slice(&item);
+            self.put(&item);
             if let Err(fail) = self.held() {
                 return (0, Some(fail));
             }
@@ -95,6 +139,10 @@ impl<'a> Writer<'a> {
             }
             let size = self.out.len() - self.item;
             if written > 0 && (bytes.saturating_add(size) > max_bytes || self.over()) {
+                if let Err(fail) = self.ticket.add(size) {
+                    self.out.truncate(mark);
+                    return (written, Some(fail));
+                }
                 let item = self.out.split_off(self.item);
                 self.kept = item.capacity();
                 *carried = Some(item);
@@ -109,7 +157,7 @@ impl<'a> Writer<'a> {
 
     fn start(&mut self, first: bool) {
         if !first {
-            self.out.push(b',');
+            self.put(b",");
         }
         self.item = self.out.len();
     }
@@ -121,7 +169,10 @@ impl<'a> Writer<'a> {
     /// Holds what is written, failing `memory` once the item could not fit
     /// in a chunk of the host's largest string.
     fn held(&mut self) -> Done<()> {
-        self.ticket.resize(self.work, self.out.capacity())?;
+        if let Some(fail) = self.refused.take() {
+            return Err(fail);
+        }
+        self.ticket.resize(self.out.capacity())?;
         if self.out.len() - self.item > self.room {
             return Err(too_long(self.largest));
         }
@@ -140,17 +191,38 @@ impl<'a> Writer<'a> {
         String::from_utf8(self.out).expect("JSON is UTF-8")
     }
 
+    /// Room for `more` bytes and the closing after them, counted before the
+    /// buffer grows; once refused, nothing more is written and the next
+    /// element fails.
+    fn room(&mut self, more: usize) -> bool {
+        if self.refused.is_none()
+            && let Err(fail) = self.ticket.room(&mut self.out, more + self.closing.len())
+        {
+            self.refused = Some(fail);
+        }
+        self.refused.is_none()
+    }
+
+    fn put(&mut self, bytes: &[u8]) {
+        if self.room(bytes.len()) {
+            self.out.extend_from_slice(bytes);
+        }
+    }
+
     fn raw(&mut self, text: &str) {
-        self.out.extend_from_slice(text.as_bytes());
+        self.put(text.as_bytes());
     }
 
     fn number(&mut self, number: impl Integer) {
-        self.out
-            .extend_from_slice(itoa::Buffer::new().format(number).as_bytes());
+        self.put(itoa::Buffer::new().format(number).as_bytes());
     }
 
     fn json<T: Serialize + ?Sized>(&mut self, value: &T) {
-        serde_json::to_writer(&mut self.out, value).expect("a value is JSON");
+        if self.refused.is_none()
+            && let Err(fail) = counted_json(&mut self.out, self.ticket, self.closing.len(), value)
+        {
+            self.refused = Some(fail);
+        }
     }
 
     fn comma(&mut self, at: usize) {
@@ -603,21 +675,27 @@ pub fn listing_value<T: Serialize>(items: &[T], work: &mut Work, largest: usize)
         }
         Ok(())
     };
-    let mut out = LISTING_OPEN.as_bytes().to_vec();
+    let mut holding = work.take(LISTING_OPEN.len() + "[".len())?;
+    let mut out = Vec::with_capacity(holding.bytes());
+    out.extend_from_slice(LISTING_OPEN.as_bytes());
     out.push(b'[');
-    let mut holding = work.take(out.capacity())?;
     for (at, item) in items.iter().enumerate() {
+        work.tick()?;
         if at > 0 {
+            holding.room(&mut out, 1)?;
             out.push(b',');
         }
-        serde_json::to_writer(&mut out, item).expect("a listing is JSON");
+        counted_json(&mut out, &mut holding, 0, item)?;
         fits(&out, "]".len())?;
-        holding.resize(work, out.capacity())?;
+    }
+    fits(&out, "]".len())?;
+    let ending = "]".len() + closed;
+    if out.len() + ending > out.capacity() {
+        holding.add(out.len() + ending)?;
+        out.reserve_exact(ending);
+        holding.resize(out.capacity())?;
     }
     out.push(b']');
-    fits(&out, 0)?;
-    out.reserve_exact(closed);
-    holding.resize(work, out.capacity())?;
     Ok(out)
 }
 
@@ -1067,9 +1145,9 @@ mod tests {
                 items: vec![((0, 4), 2), ((1, 4), 3)],
                 starts: vec![1, 2],
                 counts: {
-                    let mut counts = Counts::default();
-                    counts.push(Count::Small(2));
-                    counts.push(Count::Small(1));
+                    let (mut counts, mut held) = (Counts::default(), unmetered().ticket());
+                    counts.push(Count::Small(2), &mut held).expect("push");
+                    counts.push(Count::Small(1), &mut held).expect("push");
                     counts
                 },
             })),
@@ -1089,13 +1167,13 @@ mod tests {
                     items: vec![((4, Some(1)), 2, 1), ((5, None), 2, 3), ((6, None), 2, 3)],
                 },
                 totals: Some({
-                    let mut totals = Counts::default();
+                    let (mut totals, mut held) = (Counts::default(), unmetered().ticket());
                     for total in [
                         Count::Big(BigUint::from(7u8).pow(40)),
                         Count::Small(3),
                         Count::Small(0),
                     ] {
-                        totals.push(total);
+                        totals.push(total, &mut held).expect("push");
                     }
                     totals
                 }),

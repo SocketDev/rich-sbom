@@ -29,6 +29,9 @@ const MEMBERS_SHAPE = stressShape(300_000, 1, 'members')
 const SMOKE_QUERIES = ['dependents.hot', 'why.many', 'explain.hot', 'dropped.many', 'count.hot', 'graph.many', 'introducedBy.many']
 // Time limits are left to the stress run: a smoke size's queries take too few milliseconds to time.
 const SMOKE_LIMITS: readonly GraphQueryBudget[] = ['steps', 'memory']
+// Shortest routes from many sources and what drops out per source, swept from half their needs down.
+const SWEPT_QUERIES = ['shortest.many', 'dropped.many']
+const SWEPT_DIVISORS = [2, 3, 4, 8, 16, 64, 256, 4096]
 
 type Entry = Readonly<Record<string, unknown>>
 
@@ -104,6 +107,7 @@ describe('the stress generator', () => {
 describe('query budgets on a generated graph', () => {
   const warm = new Map<string, StressRun>()
   const tight = new Map<string, { query: StressQuery; budget: StressBudgetCase; run: StressRun }>()
+  const swept = new Map<string, string[]>()
 
   beforeAll(async () => {
     const overlays = await MicroSBOMOverlays.load(doc, (id: string) => id, STRESS_REGISTRY)
@@ -119,6 +123,20 @@ describe('query budgets on a generated graph', () => {
         tight.set(`${query.name} ${budget.limit}`, { query, budget, run: await runStressQuery(engine, query, params, budget.options) })
       }
     }
+    for (const query of stressQueries(STRESS_EXPLAINED).filter(({ name }) => SWEPT_QUERIES.includes(name))) {
+      await runStressQuery(engine, query, params, base)
+      const { steps, held } = stressStats(await runStressQuery(engine, query, params, base))
+      const breaks: string[] = []
+      for (const divisor of SWEPT_DIVISORS) {
+        for (const limits of [
+          { ...base, budget: Math.floor(steps / divisor) },
+          { ...base, memoryLimit: Math.floor(held / divisor) },
+        ]) {
+          breaks.push(...stressLimitBreaks(limits, await runStressQuery(engine, query, params, limits)))
+        }
+      }
+      swept.set(query.name, breaks)
+    }
   }, 120_000)
 
   const cases = SMOKE_QUERIES.flatMap(query => SMOKE_LIMITS.map(limit => `${query} ${limit}`))
@@ -133,8 +151,12 @@ describe('query budgets on a generated graph', () => {
     expect(found && stressBudgetBreaks(found.budget, found.run)).toEqual([])
   })
 
-  it.each(cases)('%s: refused only past the limit (B2, B3, B5)', name => {
+  it.each(cases)('%s: refused within the step and memory limits, past the time limit (B2, B4, B5)', name => {
     const found = tight.get(name)
-    expect(found && stressLimitBreaks(found.query, found.budget.options, found.run)).toEqual([])
+    expect(found && stressLimitBreaks(found.budget.options, found.run)).toEqual([])
+  })
+
+  it.each(SWEPT_QUERIES)('%s: no run passes a step budget or memory limit it is given (B2, B5)', name => {
+    expect(swept.get(name)).toEqual([])
   })
 })

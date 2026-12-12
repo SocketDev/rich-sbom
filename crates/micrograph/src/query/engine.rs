@@ -1,6 +1,5 @@
 use rustc_hash::FxHashMap as HashMap;
 use std::cell::Cell;
-use std::collections::hash_map::Entry as Slot;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -16,18 +15,18 @@ use crate::query::members::{Crossings, Entry, Unresolved};
 use crate::query::model::Model;
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
 use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
-use crate::query::relation::{Chained, Dropped, Placed, Reach, Reading, Relation, Why};
+use crate::query::relation::{Chained, Dropped, Near, Placed, Reach, Reading, Relation, Why};
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Listers, Operation, Row, SetBuilder, Space, SubjectSet,
     charge_sort, combine_sets, lift_to, lower_one, lower_to, sorted_unique,
 };
 use crate::spec::{Domain, Level, PathTrie, Spec, UnionPart};
-use crate::util::bytes::{HeapBytes, arc_bytes, shared_bytes, table_bytes};
+use crate::util::bytes::{HeapBytes, arc_bytes, shared_bytes, table_bytes, table_bytes_for};
 use crate::util::interner::Symbol;
 use crate::util::order::NodeSet;
 use crate::work::{
-    Cache, Counted, Done, Fail, Held, Meter, Rule, Stats, Work, default_memory_limit, error,
-    query_error,
+    Cache, Counted, Done, Fail, Held, Meter, Rule, Stats, Ticket, Work, default_memory_limit,
+    error, query_error,
 };
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
@@ -224,6 +223,33 @@ fn packages_named(graph: &Graph, domain: &Domain, node: i32, work: &mut Work) ->
         .copied()
         .filter(|&listed| graph.kind_of(listed) == domain.package)
         .collect())
+}
+
+/// At most `most` nodes, sorted and without repeats, counted before they are collected.
+fn unique(
+    most: usize,
+    nodes: impl IntoIterator<Item = i32>,
+    work: &mut Work,
+) -> Done<Counted<Vec<i32>>> {
+    let mut list = Counted::collect(most, nodes, work)?;
+    list.update(work, |list, _| {
+        list.sort_unstable();
+        list.dedup();
+        Ok(())
+    })?;
+    Ok(list)
+}
+
+fn listed(nodes: &[i32], work: &mut Work) -> Done<Counted<Vec<i32>>> {
+    Counted::build(size_of_val(nodes), || nodes.to_vec(), work)
+}
+
+fn node_set(nodes: &[i32], work: &mut Work) -> Done<Counted<FxSet<i32>>> {
+    Counted::build(
+        table_bytes_for::<i32>(nodes.len()),
+        || nodes.iter().copied().collect(),
+        work,
+    )
 }
 
 fn sorted_set(operation: SetOperation, left: &[i32], right: &[i32]) -> Vec<i32> {
@@ -501,9 +527,11 @@ impl Engine {
         if let Some(model) = self.models.entered(work, walk)? {
             return Ok(model.clone());
         }
-        let model = Arc::new(Model::load(&self.spec, walk, &self.records, work)?);
+        let (model, building) = Model::load(&self.spec, walk, &self.records, work)?;
+        let model = Arc::new(model);
         self.models
             .keep_arc(work, walk.to_string(), model.clone())?;
+        drop(building);
         Ok(model)
     }
 
@@ -531,23 +559,27 @@ impl Engine {
     ) -> Done<Cursor> {
         self.overlays = overlays;
         let mut work = Work::new("query", &options.meter);
+        let caveat = Caveat::new(&work);
+        let values = work.ticket();
         let mut evaluation = Evaluation {
             engine: self,
             params: &options.params,
             work: &mut work,
-            caveat: FxSet::default(),
+            caveat,
+            values,
         };
         let mut outcome = options
             .meter
             .checked()
             .and_then(|()| evaluation.evaluate(node, plan, &options.limits))
-            .and_then(|value| Counted::new(value, evaluation.work));
-        let mut caveat: Vec<i32> = evaluation.caveat.into_iter().collect();
-        caveat.sort_unstable();
-        let (unresolved, incomplete) = self.split(caveat);
-        let mut held = work.ticket();
+            .and_then(|value| {
+                evaluation.values.shrink(0);
+                Counted::new(value, evaluation.work)
+            });
+        let caveat = evaluation.caveat;
+        let (unresolved, incomplete, mut held) = caveat.split(self);
         let bytes = unresolved.heap_bytes() + incomplete.heap_bytes();
-        if let Err(fail) = held.resize(&mut work, bytes)
+        if let Err(fail) = held.resize(bytes)
             && outcome.is_ok()
         {
             outcome = Err(fail);
@@ -572,12 +604,10 @@ impl Engine {
     ) -> Done<String> {
         self.listing(meter, largest, |engine, work| {
             let mut paths = Held::new(work);
-            set.each_path(&mut engine.space, work, &mut |work, path| {
-                paths.push(path.to_vec(), work)
+            set.each_path(&mut engine.space, work, &mut |_, path| {
+                paths.push_with(size_of_val(path), || path.to_vec())
             })?;
-            let ordered = engine
-                .space
-                .in_subject_order(&set.kind, paths.into_vec(), work)?;
+            let ordered = engine.space.in_subject_order(&set.kind, paths, work)?;
             encode::listing_value(&ordered, work, largest)
         })
     }
@@ -680,9 +710,11 @@ impl Engine {
             return Ok(known.clone());
         }
         let model = self.model(walk, work)?;
-        let built = Arc::new(Crossings::build(&model, work)?);
+        let (built, building) = Crossings::build(&model, work)?;
+        let built = Arc::new(built);
         self.crossings
             .keep_arc(work, walk.to_string(), built.clone())?;
+        drop(building);
         Ok(built)
     }
 
@@ -692,7 +724,7 @@ impl Engine {
         entry: Option<Entry>,
         sources: &[i32],
         work: &mut Work,
-    ) -> Done<(Arc<Reading>, bool)> {
+    ) -> Done<(Arc<Reading>, Option<Ticket>)> {
         work.steps(sources.len())?;
         self.used += 1;
         let known = self.readings.iter().find(|(key, _)| {
@@ -703,10 +735,12 @@ impl Engine {
             if known.run != work.run() {
                 known.later.set(true);
             }
-            return Ok((known.reading.clone(), true));
+            return Ok((known.reading.clone(), None));
         }
         let from = self.spec.walks[model.walk].from;
-        let reading = Arc::new(Reading::read(model, from, sources, entry, work)?);
+        let (reading, mut holding) = Reading::read(model, from, sources, entry, work)?;
+        holding.add(arc_bytes::<Reading>())?;
+        let reading = Arc::new(reading);
         let bytes = shared_bytes(&reading);
         // A reading a relation still holds stays, or its bytes would be counted nowhere.
         let mut free: Vec<_> = self
@@ -726,7 +760,7 @@ impl Engine {
         let mut evicted = 0;
         while count >= READINGS || (total + bytes) as f64 > self.default_memory_limit {
             let Some(&(_, freed, _)) = free.get(evicted) else {
-                return Ok((reading, false));
+                return Ok((reading, Some(holding)));
             };
             count -= 1;
             total -= freed;
@@ -751,7 +785,7 @@ impl Engine {
         for evicted in &evicted {
             self.readings.remove(evicted);
         }
-        Ok((reading, true))
+        Ok((reading, None))
     }
 
     fn unresolved_of(
@@ -773,9 +807,11 @@ impl Engine {
             return Ok((model, known.clone()));
         }
         let marks = self.unresolved_marks(&model, work)?;
-        let built = Arc::new(Unresolved::load(&model, work, &marks)?);
+        let (built, building) = Unresolved::load(&model, work, &marks)?;
+        let built = Arc::new(built);
         self.unresolved
             .keep_arc(work, walk.to_string(), built.clone())?;
+        drop(building);
         Ok((model, built))
     }
 
@@ -785,10 +821,23 @@ impl Engine {
             .contains(&(self.records.kind_of(node), form))
     }
 
+    // Sized up front, so callers can count both lists before they are made.
     fn split(&self, caveat: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
-        caveat
-            .into_iter()
-            .partition(|&node| !self.is_incomplete(node))
+        let incomplete = caveat
+            .iter()
+            .filter(|&&node| self.is_incomplete(node))
+            .count();
+        let mut lists = (
+            Vec::with_capacity(caveat.len() - incomplete),
+            Vec::with_capacity(incomplete),
+        );
+        for node in caveat {
+            match self.is_incomplete(node) {
+                true => lists.1.push(node),
+                false => lists.0.push(node),
+            }
+        }
+        lists
     }
 
     fn unresolved_marks(&self, model: &Model, work: &mut Work) -> Done<Vec<i32>> {
@@ -857,18 +906,73 @@ enum Source {
     Above,
 }
 
+// `values` counts the values operators hand on until the run ends, so none
+// is uncounted while it lives.
 struct Scope<'a> {
     params: &'a Params,
     work: &'a mut Work,
-    caveat: &'a mut FxSet<i32>,
+    caveat: &'a mut Caveat,
+    values: &'a mut Ticket,
 }
 
 struct Evaluation<'a> {
     engine: &'a mut Engine,
     params: &'a Params,
     work: &'a mut Work,
-    // The unresolved nodes the search passed, each of which may hide matches.
-    caveat: FxSet<i32>,
+    caveat: Caveat,
+    values: Ticket,
+}
+
+/// The unresolved nodes the search passed, each of which may hide matches,
+/// counted with the room to list them.
+struct Caveat {
+    nodes: FxSet<i32>,
+    held: Ticket,
+}
+
+impl Caveat {
+    fn new(work: &Work) -> Caveat {
+        Caveat {
+            nodes: FxSet::default(),
+            held: work.ticket(),
+        }
+    }
+
+    fn insert(&mut self, node: i32) -> Done<()> {
+        if !self.nodes.contains(&node) {
+            self.held.room(&mut self.nodes, 1)?;
+            self.held.add(size_of::<i32>())?;
+            self.nodes.insert(node);
+        }
+        Ok(())
+    }
+
+    fn extend(&mut self, nodes: impl IntoIterator<Item = i32>) -> Done<()> {
+        nodes.into_iter().try_for_each(|node| self.insert(node))
+    }
+
+    /// The unresolved nodes and the incomplete ones, each ascending, and the
+    /// ticket counting both.
+    fn split(self, engine: &Engine) -> (Vec<i32>, Vec<i32>, Ticket) {
+        let Caveat { nodes, held } = self;
+        let incomplete = nodes
+            .iter()
+            .filter(|&&node| engine.is_incomplete(node))
+            .count();
+        let mut lists = (
+            Vec::with_capacity(nodes.len() - incomplete),
+            Vec::with_capacity(incomplete),
+        );
+        for node in nodes {
+            match engine.is_incomplete(node) {
+                true => lists.1.push(node),
+                false => lists.0.push(node),
+            }
+        }
+        lists.0.sort_unstable();
+        lists.1.sort_unstable();
+        (lists.0, lists.1, held)
+    }
 }
 
 impl Evaluation<'_> {
@@ -905,6 +1009,7 @@ impl Evaluation<'_> {
                 params: self.params,
                 work: self.work,
                 caveat: &mut self.caveat,
+                values: &mut self.values,
             },
         )
     }
@@ -1050,7 +1155,7 @@ impl Scope<'_> {
                 let input = self.node_value(engine, input, scope)?;
                 let at = Self::slot_of(engine, kind, slot)?;
                 let hidden = self.hiding(engine, kind, at)?;
-                self.caveat.extend(hidden.iter().copied());
+                self.caveat.extend(hidden.iter().copied())?;
                 self.followed(engine, Follow::Listers(kind), slot, &input)
                     .map(Value::Nodes)
             }
@@ -1245,9 +1350,7 @@ impl Scope<'_> {
                 let relation =
                     self.paths_relation(engine, &domain.walk, *cross, &sources, &targets)?;
                 let mut found = SetBuilder::new(&engine.space, uses, self.work)?;
-                for (source, node) in relation.rooted(self.work)? {
-                    found.end_at_every(source, node, self.work)?;
-                }
+                relation.each_rooted(self.work, |source, node| found.end_at_every(source, node))?;
                 Ok(Value::Subjects(found.done(&mut engine.space, self.work)?))
             }
             Node::Variants { workspaces } => {
@@ -1265,7 +1368,7 @@ impl Scope<'_> {
                 let shape = engine.space.shape_at(reads)?;
                 let paired = engine.space.shape_by(shape).paired;
                 let mut groups: FxMap<Vec<i32>, usize> = FxMap::default();
-                let (mut grouping, mut keyed) = (self.work.ticket(), 0);
+                let mut grouping = self.work.ticket();
                 let mut rows = Counted::new(Vec::<(usize, Row)>::new(), self.work)?;
                 read.each_row(&mut engine.space, self.work, &mut |space, work, row| {
                     let path = space.anchor_path(shape, row.a, row.p, work)?;
@@ -1277,22 +1380,20 @@ impl Scope<'_> {
                         Some(&group) => group,
                         None => {
                             let group = groups.len();
-                            let prefix = prefix.to_vec();
-                            keyed += prefix.heap_bytes();
-                            groups.insert(prefix, group);
-                            let slots = table_bytes::<(Vec<i32>, usize)>(groups.capacity());
-                            grouping.resize(work, slots + keyed)?;
+                            grouping.add(size_of_val(prefix))?;
+                            grouping.room(&mut groups, 1)?;
+                            groups.insert(prefix.to_vec(), group);
                             group
                         }
                     };
-                    rows.push((group, row.clone()), work)
+                    rows.push((group, row.clone()))
                 })?;
                 self.work.steps(groups.len() * width)?;
-                let ordered = engine.space.in_subject_order(
-                    workspace,
-                    groups.keys().cloned().collect(),
-                    self.work,
-                )?;
+                let mut keys = Held::with_capacity(groups.len(), self.work)?;
+                for key in groups.keys() {
+                    keys.push_with(size_of_val(key.as_slice()), || key.clone())?;
+                }
+                let ordered = engine.space.in_subject_order(workspace, keys, self.work)?;
                 let _ranking = self.work.take(groups.len() * size_of::<usize>())?;
                 let mut rank = vec![0; groups.len()];
                 for (at, prefix) in ordered.iter().enumerate() {
@@ -1306,29 +1407,30 @@ impl Scope<'_> {
                 let size = engine.space.graph.size();
                 let mut found = Held::new(self.work);
                 for (prefix, chunk) in ordered.iter().zip(rows.chunk_by(|x, y| x.0 == y.0)) {
-                    let mut read = NodeSet::new(size);
+                    let mut read = NodeSet::new(size, self.work);
                     for (_, row) in chunk {
                         if !paired {
                             self.work.one()?;
-                            read.add(row.a);
+                            read.add(row.a)?;
                             continue;
                         }
                         let list = engine.space.end_list(shape, row.a, row.p, self.work)?;
                         let len = list.len() as u32;
                         self.work.steps(row.ends.count(len) as usize)?;
                         for (_, node) in list.at_each(row.ends.each(len)) {
-                            read.add(node);
+                            read.add(node)?;
                         }
                     }
                     self.work.step(read.cost())?;
                     let mut named = Counted::new(Vec::new(), self.work)?;
-                    for dependency in read.sorted() {
+                    let (dependencies, _read) = read.sorted()?;
+                    for dependency in dependencies {
                         let packages =
                             packages_named(&engine.space.graph, domain, dependency, self.work)?;
-                        named.update(self.work, |named, _| {
-                            named.extend(packages.into_iter().map(|package| (package, dependency)));
-                            Ok(())
-                        })?;
+                        named.extend(
+                            packages.len(),
+                            packages.into_iter().map(|package| (package, dependency)),
+                        )?;
                     }
                     charge_sort(named.len(), self.work)?;
                     named.update(self.work, |named, _| {
@@ -1347,7 +1449,7 @@ impl Scope<'_> {
                                     .map(|&(_, dependency)| dependency)
                                     .collect(),
                             };
-                            found.push(variant, self.work)?;
+                            found.push(variant)?;
                         }
                     }
                 }
@@ -1441,9 +1543,8 @@ impl Scope<'_> {
                     |relation, named, engine, work| {
                         let mut found = Held::new(work);
                         for (package, targets) in named {
-                            let explained = relation.explained(targets, work)?;
+                            let (explained, held) = relation.explained(targets, work)?;
                             if !explained.states.is_empty() {
-                                let held = work.take(explained.heap_bytes())?;
                                 let unranked = attributing.explain(
                                     &model,
                                     walk,
@@ -1452,8 +1553,7 @@ impl Scope<'_> {
                                     &mut engine.space,
                                     work,
                                 )?;
-                                drop(held);
-                                found.push(unranked, work)?;
+                                found.push_held(unranked, held)?;
                             }
                         }
                         Ok(found)
@@ -1477,7 +1577,7 @@ impl Scope<'_> {
         depth: Option<f64>,
         cross: Option<node::Entry>,
         scope: &mut HashMap<String, Value>,
-        near: fn(&Relation, Option<f64>, &mut Work) -> Done<Vec<i32>>,
+        near: Near,
     ) -> Done<Value> {
         let spec = engine.spec.clone();
         let (domain, walk) = spec.domain_walk()?;
@@ -1491,27 +1591,20 @@ impl Scope<'_> {
             let sources = self.matching(engine, walk.from, None, None, false)?;
             let _sources = self.work.take(sources.heap_bytes())?;
             let relation = self.paths_relation(engine, &walk.name, cross, &sources, &targets)?;
-            let near = near(&relation, depth, self.work)?;
-            let held = self.work.take(near.heap_bytes())?;
-            found.update(self.work, |found, _| {
-                found.extend(near);
-                drop(held);
-                Ok(())
-            })?;
+            let (near, held) = near(&relation, depth, self.work)?;
+            found.extend(near.len(), near)?;
+            drop(held);
         }
         let graph = &engine.space.graph;
         let mut named = Counted::new(Vec::new(), self.work)?;
         for &node in found.iter() {
             let packages = packages_named(graph, domain, node, self.work)?;
-            named.update(self.work, |named, _| {
-                named.extend(packages);
-                Ok(())
-            })?;
+            named.extend(packages.len(), packages)?;
         }
         charge_sort(named.len(), self.work)?;
-        Ok(Value::Nodes(Nodes::plain(sorted_unique(
-            named.into_inner(),
-        ))))
+        let (named, held) = named.into_parts();
+        self.values.join(held);
+        Ok(Value::Nodes(Nodes::plain(sorted_unique(named))))
     }
 
     // §5's paths from `sources` to every package's dependencies, given per package to `then`.
@@ -1558,9 +1651,9 @@ impl Scope<'_> {
         targets: &[i32],
     ) -> Done<Relation> {
         let (model, unresolved) = engine.unresolved_of(walk, self.work)?;
-        let (reading, cached) = engine.reading(&model, cross.map(entry_of), sources, self.work)?;
-        let relation = Relation::build(reading, cached, targets, &unresolved.nodes, self.work)?;
-        self.caveat.extend(relation.caveat());
+        let (reading, holding) = engine.reading(&model, cross.map(entry_of), sources, self.work)?;
+        let relation = Relation::build(reading, holding, targets, &unresolved.nodes, self.work)?;
+        self.caveat.extend(relation.caveat())?;
         Ok(relation)
     }
 
@@ -1711,15 +1804,21 @@ impl Scope<'_> {
                 let Some(above) = above else {
                     return Ok(FxSet::default());
                 };
-                let mut from = Vec::with_capacity(nodes.len());
+                let mut from = Held::with_capacity(nodes.len(), self.work)?;
                 for &node in nodes {
-                    from.push(self.counterparts(engine, *op, slot, node)?);
+                    let mut counted = self.work.ticket();
+                    let found = self.counterparts(engine, *op, slot, node, &mut counted)?;
+                    from.push_held(found, counted)?;
                 }
-                let flat = sorted_unique(from.iter().flatten().copied());
+                let flat = unique(
+                    from.iter().map(Vec::len).sum(),
+                    from.iter().flatten().copied(),
+                    self.work,
+                )?;
                 let held = self.universe_holding(engine, above, &flat)?;
                 Ok(nodes
                     .iter()
-                    .zip(&from)
+                    .zip(from.iter())
                     .filter(|(_, from)| from.iter().any(|node| held.contains(node)))
                     .map(|(&node, _)| node)
                     .collect())
@@ -1733,10 +1832,11 @@ impl Scope<'_> {
         op: Follow,
         slot: &str,
         node: i32,
+        held: &mut Ticket,
     ) -> Done<Vec<i32>> {
         let found = match op {
-            Follow::Follow => self.back_of(engine, node, slot)?,
-            Follow::Listers(_) => self.forward_of(engine, node, slot)?,
+            Follow::Follow => self.back_of(engine, node, slot, held)?,
+            Follow::Listers(_) => self.forward_of(engine, node, slot, held)?,
         };
         self.work.steps(found.len() + 1)?;
         Ok(found)
@@ -1758,30 +1858,40 @@ impl Scope<'_> {
             )?));
         }
         // All but A: the nodes whose every counterpart in the universe is in A.
-        let left: FxSet<i32> = input.nodes.iter().copied().collect();
+        let left = node_set(&input.nodes, self.work)?;
         let candidates = engine.follow_step(self.work, op, slot, &input.nodes)?;
-        let mut around = Vec::with_capacity(candidates.len());
+        let mut around = Held::with_capacity(candidates.len(), self.work)?;
         for &node in &candidates {
-            around.push(self.counterparts(engine, op, slot, node)?);
+            let mut counted = self.work.ticket();
+            let found = self.counterparts(engine, op, slot, node, &mut counted)?;
+            around.push_held(found, counted)?;
         }
-        let unlisted = sorted_unique(
+        let unlisted = unique(
+            around.iter().map(Vec::len).sum(),
             around
                 .iter()
                 .flatten()
                 .copied()
                 .filter(|node| !left.contains(node)),
-        );
+            self.work,
+        )?;
         let in_universe = self.holding(engine, input, &unlisted)?;
-        let covered: Vec<i32> = candidates
-            .iter()
-            .zip(&around)
-            .filter(|(_, around)| {
-                around
-                    .iter()
-                    .all(|node| left.contains(node) || !in_universe.contains(node))
-            })
-            .map(|(&node, _)| node)
-            .collect();
+        let covered = Counted::collect(
+            candidates.len(),
+            candidates
+                .iter()
+                .zip(around.iter())
+                .filter(|(_, around)| {
+                    around
+                        .iter()
+                        .all(|node| left.contains(node) || !in_universe.contains(node))
+                })
+                .map(|(&node, _)| node),
+            self.work,
+        )?
+        .into_parts();
+        self.values.join(covered.1);
+        let covered = covered.0;
         let above = input.universe.clone();
         let universe = Universe {
             key: format!(
@@ -1805,11 +1915,20 @@ impl Scope<'_> {
         })
     }
 
-    fn back_of(&mut self, engine: &mut Engine, node: i32, slot: &str) -> Done<Vec<i32>> {
+    fn back_of(
+        &mut self,
+        engine: &mut Engine,
+        node: i32,
+        slot: &str,
+        held: &mut Ticket,
+    ) -> Done<Vec<i32>> {
         if !engine.listers_by_slot.contains_key(slot) {
             let graph = &engine.space.graph;
+            self.work.steps(graph.size())?;
+            let mut building = self.work.ticket();
             let mut index: FxMap<i32, Vec<i32>> = FxMap::default();
             for at in 0..graph.size() as i32 {
+                self.work.tick()?;
                 let kind = graph.kind_of(at);
                 let Some(role) = (kind >= 0)
                     .then(|| Self::role_of(engine, kind, slot))
@@ -1818,28 +1937,42 @@ impl Scope<'_> {
                     continue;
                 };
                 for &listed in graph.targets(at, role)? {
-                    index.entry(listed).or_default().push(at);
+                    if !index.contains_key(&listed) {
+                        building.room(&mut index, 1)?;
+                    }
+                    let listers = index.entry(listed).or_default();
+                    building.room(listers, 1)?;
+                    listers.push(at);
                 }
             }
-            self.work.steps(graph.size())?;
             let bytes = index.heap_bytes();
             engine
                 .listers_by_slot
                 .keep(self.work, slot.to_string(), index, bytes)?;
+            drop(building);
         }
-        Ok(engine
+        let listers = engine
             .listers_by_slot
             .get(slot)
             .expect("listed above")
             .get(&node)
-            .cloned()
-            .unwrap_or_default())
+            .map_or(&[][..], Vec::as_slice);
+        held.add(size_of_val(listers))?;
+        Ok(listers.to_vec())
     }
 
-    fn forward_of(&mut self, engine: &Engine, node: i32, slot: &str) -> Done<Vec<i32>> {
+    fn forward_of(
+        &mut self,
+        engine: &Engine,
+        node: i32,
+        slot: &str,
+        held: &mut Ticket,
+    ) -> Done<Vec<i32>> {
         let graph = &engine.space.graph;
         let at = Self::slot_of(engine, graph.kind_of(node), slot)?;
-        Ok(graph.targets(node, at)?.to_vec())
+        let targets = graph.targets(node, at)?;
+        held.add(size_of_val(targets))?;
+        Ok(targets.to_vec())
     }
 
     fn under(&mut self, engine: &mut Engine, set: &SubjectSet, kind: &str) -> Done<SubjectSet> {
@@ -1887,12 +2020,10 @@ impl Scope<'_> {
                 let name = self.slot_name(engine, step, slot)?;
                 let mut listers = Counted::new(Vec::new(), self.work)?;
                 for &end in ends.iter() {
-                    let found = self.back_of(engine, end, &name)?;
+                    let mut counted = self.work.ticket();
+                    let found = self.back_of(engine, end, &name, &mut counted)?;
                     self.work.steps(found.len() + 1)?;
-                    listers.update(self.work, |listers, _| {
-                        listers.extend(found);
-                        Ok(())
-                    })?;
+                    listers.extend(found.len(), found)?;
                 }
                 let subject = engine.space.shape(&step.from)?.subject;
                 let end = engine.spec.subjects[subject]
@@ -1907,7 +2038,9 @@ impl Scope<'_> {
                     listers.dedup();
                     Ok(())
                 })?;
-                Arc::new(listers.into_inner())
+                let (listers, held) = listers.into_parts();
+                self.values.join(held);
+                Arc::new(listers)
             }
             _ => ends,
         };
@@ -1929,7 +2062,7 @@ impl Scope<'_> {
     fn at(&mut self, engine: &mut Engine, set: &SubjectSet, nodes: &[i32]) -> Done<SubjectSet> {
         let by_level = self.by_level(engine, &set.kind, nodes)?;
         if !set.complemented {
-            let wanted = Counted::new(nodes.iter().copied().collect::<FxSet<i32>>(), self.work)?;
+            let wanted = node_set(nodes, self.work)?;
             let levels: Vec<usize> = by_level.iter().map(|(level, _)| *level).collect();
             return self.filtered(engine, set, &mut |_, work, path| {
                 work.steps(levels.len())?;
@@ -1969,10 +2102,17 @@ impl Scope<'_> {
             let (Some(level), None) = (holding.next(), holding.next()) else {
                 return error(format!("No one level of {kind} holds node {node}"));
             };
-            by_level.update(self.work, |by_level: &mut ByLevel, _| {
+            by_level.grow(self.work, |by_level: &mut ByLevel, held, _| {
                 match by_level.iter_mut().find(|(at, _)| *at == level) {
-                    Some((_, held)) => held.push(node),
-                    None => by_level.push((level, vec![node])),
+                    Some((_, nodes)) => {
+                        held.room(nodes, 1)?;
+                        nodes.push(node);
+                    }
+                    None => {
+                        held.room(by_level, 1)?;
+                        held.add(size_of::<i32>())?;
+                        by_level.push((level, vec![node]));
+                    }
                 }
                 Ok(())
             })?;
@@ -2005,7 +2145,7 @@ impl Scope<'_> {
         }
         let spec = engine.spec.clone();
         let levels = &spec.subjects[subject].levels;
-        let mut anchors = Counted::new(nodes.to_vec(), self.work)?;
+        let mut anchors = listed(nodes, self.work)?;
         for below in &levels[level + 1..=anchor] {
             let &Level::Slot { slot, kind: listed } = below else {
                 return error(format!("{kind} reaches its anchor by no slot"));
@@ -2014,15 +2154,13 @@ impl Scope<'_> {
             for &node in anchors.iter() {
                 let targets = engine.space.graph.targets(node, slot)?;
                 self.work.steps(targets.len() + 1)?;
-                next.update(self.work, |next, _| {
-                    next.extend(
-                        targets
-                            .iter()
-                            .copied()
-                            .filter(|&target| engine.space.graph.kind_of(target) == listed),
-                    );
-                    Ok(())
-                })?;
+                next.extend(
+                    targets.len(),
+                    targets
+                        .iter()
+                        .copied()
+                        .filter(|&target| engine.space.graph.kind_of(target) == listed),
+                )?;
             }
             charge_sort(next.len(), self.work)?;
             next.update(self.work, |next, _| {
@@ -2032,7 +2170,7 @@ impl Scope<'_> {
             })?;
             anchors = next;
         }
-        let wanted = Counted::new(nodes.iter().copied().collect::<FxSet<i32>>(), self.work)?;
+        let wanted = node_set(nodes, self.work)?;
         let mut out = SetBuilder::new(&engine.space, kind, self.work)?;
         for &a in anchors.iter() {
             self.work.one()?;
@@ -2041,7 +2179,7 @@ impl Scope<'_> {
                 let prefix = engine.space.prefix(kind, a, p, self.work)?;
                 let held = prefix.get(level).is_some_and(|node| wanted.contains(node));
                 if held && (!paired || !engine.space.end_list(shape, a, p, self.work)?.is_empty()) {
-                    out.row(a, p, Ends::Every, self.work)?;
+                    out.row(a, p, Ends::Every)?;
                 }
             }
         }
@@ -2062,14 +2200,14 @@ impl Scope<'_> {
                 for &source in model.sources_of(identity) {
                     for &node in found {
                         work.one()?;
-                        reached.end_at_every(source, node, work)?;
+                        reached.end_at_every(source, node)?;
                     }
                 }
                 Ok(())
             })?;
             return reached.done(&mut engine.space, self.work);
         }
-        let wanted = Counted::new(nodes.iter().copied().collect::<FxSet<i32>>(), self.work)?;
+        let wanted = node_set(nodes, self.work)?;
         let universe = SubjectSet::universe(&engine.space, kind, self.work)?;
         let all = engine.space.explicit(&universe, self.work)?;
         self.filtered(engine, &all, &mut |_, work, path| {
@@ -2086,20 +2224,20 @@ impl Scope<'_> {
         };
         for &source in self.hiding(engine, from, roots)?.iter() {
             if set.holds_at(&mut engine.space, source, self.work)? {
-                self.caveat.insert(source);
+                self.caveat.insert(source)?;
             }
         }
         let model = engine.model(&walk, self.work)?;
         let shape = engine.space.shape_at(&set.kind)?;
         let sources = if set.complemented {
             let (anchor, _) = engine.space.cell_kinds(&set.kind)?;
-            Counted::new(engine.space.graph.block(anchor).to_vec(), self.work)?
+            listed(engine.space.graph.block(anchor), self.work)?
         } else {
             let mut listed = Counted::new(Vec::new(), self.work)?;
             for row in set.rows.iter() {
                 self.work.one()?;
                 if listed.last() != Some(&row.a) {
-                    listed.push(row.a, self.work)?;
+                    listed.push(row.a)?;
                 }
             }
             listed
@@ -2113,7 +2251,7 @@ impl Scope<'_> {
             let roots = model.roots.of(a);
             self.work.steps(roots.len())?;
             for &root in roots {
-                rooted.end_at_every(a, root, self.work)?;
+                rooted.end_at_every(a, root)?;
             }
         }
         let rooted = rooted.done(&mut engine.space, self.work)?;
@@ -2129,13 +2267,9 @@ impl Scope<'_> {
     fn lowered(&mut self, engine: &mut Engine, set: &SubjectSet, kind: &str) -> Done<SubjectSet> {
         self.passed_lowering(engine, set, kind)?;
         let mut read = Held::new(self.work);
-        let lowered = lower_to(
-            &mut engine.space,
-            set,
-            kind,
-            self.work,
-            &mut |work, a, p| read.push((a, p), work),
-        )?;
+        let lowered = lower_to(&mut engine.space, set, kind, self.work, &mut |_, a, p| {
+            read.push((a, p))
+        })?;
         self.passed_below(engine, kind, &read)?;
         Ok(lowered)
     }
@@ -2161,7 +2295,7 @@ impl Scope<'_> {
             let mut anchors = Counted::new(Vec::new(), self.work)?;
             for &(a, _) in read {
                 if anchors.last() != Some(&a) {
-                    anchors.push(a, self.work)?;
+                    anchors.push(a)?;
                 }
             }
             let anchors = Self::sorted(anchors, self.work)?;
@@ -2197,22 +2331,17 @@ impl Scope<'_> {
         sources: &mut Counted<Vec<i32>>,
     ) -> Done<()> {
         match source {
-            Source::Anchor => sources.push(a, self.work),
+            Source::Anchor => sources.push(a),
             Source::Slot(slot) => {
                 let targets = engine.space.graph.targets(a, slot)?;
                 self.work.steps(targets.len())?;
-                sources.update(self.work, |sources, _| {
-                    sources.extend_from_slice(targets);
-                    Ok(())
-                })
+                sources.extend(targets.len(), targets.iter().copied())
             }
             Source::Above => {
                 let at = engine.space.shape(kind)?.at;
                 let prefix = engine.space.prefix(kind, a, p, self.work)?;
                 match at.checked_sub(1).and_then(|above| prefix.get(above)) {
-                    Some(&above) if sources.last() != Some(&above) => {
-                        sources.push(above, self.work)
-                    }
+                    Some(&above) if sources.last() != Some(&above) => sources.push(above),
                     _ => Ok(()),
                 }
             }
@@ -2257,11 +2386,9 @@ impl Scope<'_> {
             &mut |_, _, _| Ok(()),
         )?;
         let mut read = Held::new(self.work);
-        engine
-            .space
-            .all_but(&above, self.work, &mut |_, work, row| {
-                read.push((row.a, row.p), work)
-            })?;
+        engine.space.all_but(&above, self.work, &mut |_, _, row| {
+            read.push((row.a, row.p))
+        })?;
         self.passed_below(engine, kind, &read)?;
         drop(read);
         lower_one(
@@ -2278,23 +2405,27 @@ impl Scope<'_> {
     fn ends(&mut self, engine: &mut Engine, set: &SubjectSet) -> Done<Nodes> {
         let shape_at = engine.space.shape_at(&set.kind)?;
         let paired = engine.space.shape_by(shape_at).paired;
-        let mut ends = NodeSet::new(engine.space.graph.size());
-        let mut order = NodeSet::new(engine.space.graph.size());
-        let mut left: FxMap<i32, f64> = FxMap::default();
-        let mut add = |end: i32| match set.complemented {
-            false => ends.add(end),
-            true => {
-                *left.entry(end).or_insert_with(|| {
-                    order.add(end);
-                    0.0
-                }) += 1.0
+        let size = engine.space.graph.size();
+        let (mut ends, mut order) = (NodeSet::new(size, self.work), NodeSet::new(size, self.work));
+        let (mut left, mut tallied) = (FxMap::<i32, f64>::default(), self.work.ticket());
+        let mut add = |end: i32| -> Done<()> {
+            if !set.complemented {
+                return ends.add(end);
             }
+            if let Some(count) = left.get_mut(&end) {
+                *count += 1.0;
+                return Ok(());
+            }
+            tallied.room(&mut left, 1)?;
+            order.add(end)?;
+            left.insert(end, 1.0);
+            Ok(())
         };
         let mut last: Option<(List, &Ends)> = None;
         for row in set.rows.iter() {
             self.work.one()?;
             if !paired {
-                add(row.a);
+                add(row.a)?;
                 continue;
             }
             let list = engine.space.end_list(shape_at, row.a, row.p, self.work)?;
@@ -2306,14 +2437,16 @@ impl Scope<'_> {
             }
             for (_, node) in list.at_each(row.ends.each(list.len() as u32)) {
                 self.work.one()?;
-                add(node);
+                add(node)?;
             }
             last = Some((list, &row.ends));
         }
         if !set.complemented {
             self.work.step(ends.cost())?;
+            let (sorted, held) = ends.sorted()?;
+            self.values.join(held);
             return Ok(Nodes {
-                nodes: Arc::new(ends.sorted()),
+                nodes: Arc::new(sorted),
                 complemented: false,
                 universe: None,
                 within: Some(ends_key(&set.kind)),
@@ -2327,14 +2460,21 @@ impl Scope<'_> {
             source: UniverseSource::Ends { kind: kind.clone() },
         };
         self.work.step(order.cost())?;
-        let candidates = order.sorted();
+        let (candidates, _candidates) = order.sorted()?;
         let totals = self.end_totals(engine, kind, &candidates)?;
-        let covered = candidates
-            .into_iter()
-            .zip(totals)
-            .filter(|(node, total)| left.get(node).copied().unwrap_or(0.0) >= *total)
-            .map(|(node, _)| node)
-            .collect();
+        let covered = Counted::collect(
+            candidates.len(),
+            candidates
+                .iter()
+                .copied()
+                .zip(totals)
+                .filter(|(node, total)| left.get(node).copied().unwrap_or(0.0) >= *total)
+                .map(|(node, _)| node),
+            self.work,
+        )?
+        .into_parts();
+        self.values.join(covered.1);
+        let covered = covered.0;
         Ok(Nodes {
             nodes: Arc::new(covered),
             complemented: true,
@@ -2569,8 +2709,13 @@ impl Scope<'_> {
         }
         self.work.steps(seeds.len())?;
         // Whether a step reaches each node queued; seeds start unreached.
-        let mut reached: FxMap<i32, bool> = seeds.iter().map(|&seed| (seed, false)).collect();
-        let mut queue: Vec<i32> = reached.keys().copied().collect();
+        let mut held = self.work.ticket();
+        let mut reached: FxMap<i32, bool> = FxMap::default();
+        held.room(&mut reached, seeds.len())?;
+        reached.extend(seeds.iter().map(|&seed| (seed, false)));
+        let mut queue: Vec<i32> = Vec::new();
+        held.room(&mut queue, reached.len())?;
+        queue.extend(reached.keys().copied());
         let (mut head, mut level, mut level_end) = (0, 0.0, queue.len());
         while head < queue.len() {
             if head == level_end {
@@ -2584,15 +2729,14 @@ impl Scope<'_> {
             head += 1;
             self.work.steps(next.len() + 1)?;
             for &child in next {
-                match reached.entry(child) {
-                    Slot::Vacant(vacant) => {
-                        vacant.insert(true);
-                        queue.push(child);
-                    }
-                    Slot::Occupied(mut occupied) => {
-                        occupied.insert(true);
-                    }
+                if let Some(seen) = reached.get_mut(&child) {
+                    *seen = true;
+                    continue;
                 }
+                held.room(&mut reached, 1)?;
+                held.room(&mut queue, 1)?;
+                reached.insert(child, true);
+                queue.push(child);
             }
         }
         if forward {
@@ -2607,13 +2751,18 @@ impl Scope<'_> {
                     .iter()
                     .copied()
                     .filter(|&node| Self::hides(&lists, node)),
-            );
+            )?;
         }
-        let found: Vec<i32> = reached
-            .into_iter()
-            .filter_map(|(node, reached)| reached.then_some(node))
-            .collect();
+        let found = Counted::collect(
+            reached.len(),
+            reached
+                .into_iter()
+                .filter_map(|(node, reached)| reached.then_some(node)),
+            self.work,
+        )?;
         charge_sort(found.len(), self.work)?;
+        let (found, held) = found.into_parts();
+        self.values.join(held);
         Ok(Value::Nodes(Nodes::plain(sorted_unique(found))))
     }
 
@@ -2624,18 +2773,26 @@ impl Scope<'_> {
         nodes: &[i32],
     ) -> Done<Vec<RewriteUse>> {
         let model = engine.model(walk, self.work)?;
-        let wanted: FxSet<i32> = nodes.iter().copied().collect();
-        let mut by_pair: FxMap<i32, Vec<i32>> = FxMap::default();
+        let wanted = node_set(nodes, self.work)?;
+        let (mut by_pair, mut held) = (FxMap::<i32, Vec<i32>>::default(), self.work.ticket());
         for source in 0..model.size as i32 {
             let pairs = model.rewrites.of(source);
             self.work.steps(pairs.len() + 1)?;
             for &pair in pairs {
                 let from = model.pair_from.get(pair as usize).copied().unwrap_or(-1);
-                if wanted.contains(&from) {
-                    by_pair.entry(pair).or_default().push(source);
+                if !wanted.contains(&from) {
+                    continue;
                 }
+                if !by_pair.contains_key(&pair) {
+                    held.room(&mut by_pair, 1)?;
+                    by_pair.insert(pair, Vec::new());
+                }
+                let sources = by_pair.get_mut(&pair).expect("inserted above");
+                held.room(sources, 1)?;
+                sources.push(source);
             }
         }
+        held.add(by_pair.len() * size_of::<RewriteUse>())?;
         let mut uses: Vec<RewriteUse> = by_pair
             .into_iter()
             .map(|(pair, sources)| RewriteUse {
@@ -2645,7 +2802,7 @@ impl Scope<'_> {
                 sources,
             })
             .collect();
-        uses.sort_by_key(|each| each.pair);
+        uses.sort_unstable_by_key(|each| each.pair);
         Ok(uses)
     }
 
@@ -2667,61 +2824,76 @@ impl Scope<'_> {
             true => Some(engine.crossings_of(&walk_name, self.work)?),
             false => None,
         };
-        let owned = |identity: i32, pending: &mut Vec<i32>, work: &mut Work| -> Done<()> {
+        let owned = |identity: i32,
+                     (pending, queued): (&mut Vec<i32>, &mut Ticket),
+                     work: &mut Work|
+         -> Done<()> {
             for &source in model.sources_of(identity) {
                 let owners = model
                     .owners
                     .as_ref()
                     .map_or(&[][..], |owners| owners.of(source));
                 work.steps(1 + owners.len())?;
+                queued.room(pending, owners.len())?;
                 pending.extend_from_slice(owners);
             }
             Ok(())
         };
         let mut reached = SetBuilder::new(&engine.space, kind, self.work)?;
-        let mut reaching: FxSet<i32> = FxSet::default();
-        let mut pending: Vec<i32> = Vec::new();
+        let (mut reaching, mut known) = (FxSet::<i32>::default(), self.work.ticket());
+        let (mut pending, mut queued) = (Vec::<i32>::new(), self.work.ticket());
         model.each_hit(&targets, self.work, &mut |work, identity, found| {
             for &source in model.sources_of(identity) {
                 for &node in found {
                     work.one()?;
-                    reached.end_at_every(source, node, work)?;
+                    reached.end_at_every(source, node)?;
                 }
             }
-            reaching.insert(identity);
-            owned(identity, &mut pending, work)
+            if !reaching.contains(&identity) {
+                known.room(&mut reaching, 1)?;
+                reaching.insert(identity);
+            }
+            owned(identity, (&mut pending, &mut queued), work)
         })?;
         let mut crossed = SetBuilder::new(&engine.space, kind, self.work)?;
-        let mut into: FxSet<i32> = FxSet::default();
-        let mut uses: Vec<(i32, i32)> = Vec::new();
+        let (mut into, mut entered) = (FxSet::<i32>::default(), self.work.ticket());
+        let (mut uses, mut using) = (Vec::<(i32, i32)>::new(), self.work.ticket());
         while let Some(next) = pending.pop() {
-            if !into.insert(next) {
+            if into.contains(&next) {
                 continue;
             }
+            entered.room(&mut into, 1)?;
+            into.insert(next);
             self.work.one()?;
             for crossing in crossings
                 .iter()
                 .flat_map(|crossings| crossings.by_into(next))
             {
                 self.work.one()?;
-                for &source in model.sources_of(crossing.identity) {
-                    uses.push((source, crossing.node));
-                }
-                if reaching.insert(crossing.identity) {
-                    owned(crossing.identity, &mut pending, self.work)?;
+                let sources = model.sources_of(crossing.identity);
+                using.room(&mut uses, sources.len())?;
+                uses.extend(sources.iter().map(|&source| (source, crossing.node)));
+                if !reaching.contains(&crossing.identity) {
+                    known.room(&mut reaching, 1)?;
+                    reaching.insert(crossing.identity);
+                    owned(crossing.identity, (&mut pending, &mut queued), self.work)?;
                 }
             }
         }
         for (source, node) in uses {
             self.work.one()?;
-            crossed.end_at_every(source, node, self.work)?;
+            crossed.end_at_every(source, node)?;
         }
+        drop(using);
         charge_sort(into.len(), self.work)?;
+        let reached = reached.done(&mut engine.space, self.work)?;
+        let crossed = crossed.done(&mut engine.space, self.work)?;
+        entered.add(into.len() * size_of::<i32>())?;
         Ok(Occurrences {
             kind: kind.to_string(),
             targets,
-            reached: reached.done(&mut engine.space, self.work)?,
-            crossed: crossed.done(&mut engine.space, self.work)?,
+            reached,
+            crossed,
             into: Arc::new(sorted_unique(into)),
         })
     }
@@ -2854,7 +3026,7 @@ impl Scope<'_> {
             let (mut path, list) = engine.space.row_path(shape, row, self.work)?;
             let Some(list) = list else {
                 if keep(engine, self.work, &path)? {
-                    out.row(row.a, row.p, Ends::Every, self.work)?;
+                    out.row(row.a, row.p, Ends::Every)?;
                 }
                 continue;
             };
@@ -2871,7 +3043,7 @@ impl Scope<'_> {
                 }
             }
             if let Some(ends) = Positions::of(kept, len, self.work)? {
-                out.row(row.a, row.p, ends, self.work)?;
+                out.row(row.a, row.p, ends)?;
             }
         }
         out.done(&mut engine.space, self.work)
@@ -2926,7 +3098,7 @@ impl Scope<'_> {
         let mut read = Held::with_capacity(found.rows.len(), self.work)?;
         for row in found.rows.iter() {
             self.work.one()?;
-            read.push((row.a, row.p), self.work)?;
+            read.push((row.a, row.p))?;
         }
         drop(found);
         self.passed_below(engine, &last.from, &read)
@@ -2954,12 +3126,12 @@ impl Scope<'_> {
         }
         let shape = engine.space.shape_at(kind)?;
         let (anchor, _) = engine.space.cell_kinds(kind)?;
-        let block = Counted::new(engine.space.graph.block(anchor).to_vec(), self.work)?;
+        let block = listed(engine.space.graph.block(anchor), self.work)?;
         if reach {
             let mut rooted = Counted::new(Vec::new(), self.work)?;
             for &a in block.iter() {
                 if engine.space.total_by(shape, a, self.work)? > 0 {
-                    rooted.push(a, self.work)?;
+                    rooted.push(a)?;
                 }
             }
             self.passed_reach(engine, kind, &rooted)?;
@@ -3052,10 +3224,7 @@ impl Scope<'_> {
         for (unresolved, roots) in &lists {
             let listed = Self::listed(unresolved, *roots);
             self.work.steps(listed.len())?;
-            hidden.update(self.work, |hidden, _| {
-                hidden.extend_from_slice(listed);
-                Ok(())
-            })?;
+            hidden.extend(listed.len(), listed.iter().copied())?;
         }
         if lists.len() > 1 {
             return Self::sorted(hidden, self.work);
@@ -3094,25 +3263,23 @@ impl Scope<'_> {
                         .iter()
                         .copied()
                         .filter(|&node| Self::hides(&lists, node)),
-                );
+                )?;
                 continue;
             }
             let hidden = self.hiding(engine, kind, at)?;
             self.work.steps(hidden.len())?;
             let mut outside = Counted::new(Vec::new(), self.work)?;
-            outside.update(self.work, |outside, _| {
-                outside.extend(
-                    hidden
-                        .iter()
-                        .copied()
-                        .filter(|node| input.nodes.binary_search(node).is_err()),
-                );
-                Ok(())
-            })?;
+            outside.extend(
+                hidden.len(),
+                hidden
+                    .iter()
+                    .copied()
+                    .filter(|node| input.nodes.binary_search(node).is_err()),
+            )?;
             let held = self.holding(engine, input, &outside)?;
             let _held = self.work.take(table_bytes::<i32>(held.capacity()))?;
             self.caveat
-                .extend(outside.iter().copied().filter(|node| held.contains(node)));
+                .extend(outside.iter().copied().filter(|node| held.contains(node)))?;
         }
         Ok(())
     }
@@ -3126,7 +3293,7 @@ impl Scope<'_> {
             };
             for &node in self.hiding(engine, above.kind(), *slot)?.iter() {
                 if engine.space.has_path(kind, level, node, self.work)? {
-                    self.caveat.insert(node);
+                    self.caveat.insert(node)?;
                 }
             }
         }
@@ -3161,7 +3328,7 @@ impl Scope<'_> {
             if let Some((kind, slot)) = reads[at] {
                 for &node in self.hiding(engine, kind, slot)?.iter() {
                     if above.holds_at(&mut engine.space, node, self.work)? {
-                        self.caveat.insert(node);
+                        self.caveat.insert(node)?;
                     }
                 }
             }
@@ -3235,24 +3402,24 @@ impl Scope<'_> {
                 if hidden.iter().any(|(listed, at, lists)| {
                     *listed == kind && *at == slot && Self::hides(lists, node)
                 }) {
-                    caveat.insert(node);
+                    caveat.insert(node)?;
                 }
+                Ok(())
             },
-        )?;
-        Ok(())
+        )
     }
 
     fn passed_everything(&mut self, engine: &mut Engine, walk: &str) -> Done<()> {
         let unresolved = self.passed_steps(engine, walk)?;
         self.work.steps(unresolved.sources.len())?;
-        self.caveat.extend(unresolved.sources.iter().copied());
+        self.caveat.extend(unresolved.sources.iter().copied())?;
         Ok(())
     }
 
     fn passed_steps(&mut self, engine: &mut Engine, walk: &str) -> Done<Arc<Unresolved>> {
         let (_, unresolved) = engine.unresolved_of(walk, self.work)?;
         self.work.steps(unresolved.nodes.len())?;
-        self.caveat.extend(unresolved.nodes.iter().copied());
+        self.caveat.extend(unresolved.nodes.iter().copied())?;
         Ok(unresolved)
     }
 
@@ -3266,9 +3433,9 @@ impl Scope<'_> {
                 .unwrap_or(-1);
             let hits = unresolved.hits.get(identity);
             self.work.steps(1 + hits.len())?;
-            self.caveat.extend(hits.iter().copied());
+            self.caveat.extend(hits.iter().copied())?;
             if unresolved.sources.binary_search(&source).is_ok() {
-                self.caveat.insert(source);
+                self.caveat.insert(source)?;
             }
         }
         Ok(())
@@ -3381,7 +3548,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{Engine, FxSet, HostMarks, Params, READINGS, Scope, SetBuilder, SubjectSet};
+    use super::{Caveat, Engine, HostMarks, Params, READINGS, Scope, SetBuilder, SubjectSet};
     use crate::graph::records::Records;
     use crate::query::model::Model;
     use crate::query::overlays::{OverlayValues, Overlays, Predicate};
@@ -3426,15 +3593,16 @@ mod tests {
                 let every = engine.space.explicit(&every, &mut work).expect("set");
                 let mut half = SetBuilder::new(&engine.space, &to.name, &mut work).expect("set");
                 for row in every.rows.iter().step_by(2) {
-                    half.row(row.a, row.p, row.ends.clone(), &mut work)
-                        .expect("row");
+                    half.row(row.a, row.p, row.ends.clone()).expect("row");
                 }
                 let half = half.done(&mut engine.space, &mut work).expect("set");
-                let (mut under, mut passed) = (FxSet::default(), FxSet::default());
+                let (mut under, mut passed) = (Caveat::new(&work), Caveat::new(&work));
+                let mut values = work.ticket();
                 Scope {
                     params: &params,
                     work: &mut work,
                     caveat: &mut under,
+                    values: &mut values,
                 }
                 .under(&mut engine, &half, &from.name)
                 .expect("under");
@@ -3442,11 +3610,12 @@ mod tests {
                     params: &params,
                     work: &mut work,
                     caveat: &mut passed,
+                    values: &mut values,
                 }
                 .passed_under(&mut engine, &half, &from.name)
                 .expect("passed");
-                let sorted = |caveat: FxSet<i32>| {
-                    let mut caveat: Vec<i32> = caveat.into_iter().collect();
+                let sorted = |caveat: Caveat| {
+                    let mut caveat: Vec<i32> = caveat.nodes.into_iter().collect();
                     caveat.sort_unstable();
                     caveat
                 };
@@ -3510,10 +3679,10 @@ mod tests {
     fn keeps_the_readings_asked_for_last() {
         let (mut engine, model) = three_routes();
         let read = |engine: &mut Engine, sources: &[i32]| {
-            let (reading, cached) = engine
+            let (reading, holding) = engine
                 .reading(&model, None, sources, &mut unmetered())
                 .expect("reading");
-            assert!(cached);
+            assert!(holding.is_none());
             reading
         };
         let first = read(&mut engine, &[3]);
@@ -3538,10 +3707,10 @@ mod tests {
             .into_iter()
             .map(|sources| read(&mut engine, sources, &mut unmetered()).0)
             .collect();
-        assert!(!read(&mut engine, &[4, 5], &mut unmetered()).1);
+        assert!(read(&mut engine, &[4, 5], &mut unmetered()).1.is_some());
         drop(held);
         let mut failed = unmetered();
-        assert!(read(&mut engine, &[4, 5], &mut failed).1);
+        assert!(read(&mut engine, &[4, 5], &mut failed).1.is_none());
         engine.drop_run(&failed);
         assert!(!engine.readings.keys().any(|key| key.sources == [4, 5]));
         assert_eq!(engine.readings.len(), READINGS - 1);
@@ -3560,7 +3729,7 @@ mod tests {
         drop((own, later));
 
         engine.default_memory_limit = 0.0;
-        assert!(!read(&mut engine, &[3, 4, 5], &mut unmetered()).1);
+        assert!(read(&mut engine, &[3, 4, 5], &mut unmetered()).1.is_some());
     }
 
     #[test]

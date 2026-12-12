@@ -24,6 +24,8 @@ impl HeapBytes for Dropped {
     }
 }
 
+type Item = (Vec<i32>, Vec<i32>, Ticket);
+
 // Per state; nodes by their index among the relation's distinct nodes.
 struct Search<'a> {
     edges: &'a Lists,
@@ -76,6 +78,10 @@ impl Relation {
         let Some(mut search) = self.search(asked, named, work)? else {
             return Ok(found);
         };
+        let all: usize = self.roots.iter().map(|(_, roots)| roots.len()).sum();
+        let parts = if by_source { self.roots.len() } else { 1 };
+        let _reads =
+            work.take(all * size_of::<i32>() + parts * size_of::<(Option<i32>, Vec<i32>)>())?;
         let reads: Vec<(Option<i32>, Vec<i32>)> = if by_source {
             self.roots
                 .iter()
@@ -98,15 +104,26 @@ impl Relation {
                 .collect();
             (caveats, held)
         } else {
-            let caveat: Vec<i32> = self.caveat().collect();
+            let marked = self.unresolved.iter().filter(|&&marked| marked).count();
+            let flagged = self.flagged.iter().map(Vec::len).sum::<usize>();
+            let len = marked + flagged + self.entered.targets.len();
+            let mut held = work.take(len * size_of::<i32>())?;
+            let mut caveat = Vec::with_capacity(len);
+            caveat.extend(self.caveat());
             charge_sort(caveat.len(), work)?;
-            (vec![split(sorted_unique(caveat))], work.ticket())
+            held.add(caveat.len() * size_of::<i32>())?;
+            let (unresolved, incomplete) = split(sorted_unique(caveat));
+            held.resize(unresolved.heap_bytes() + incomplete.heap_bytes())?;
+            (vec![(unresolved, incomplete)], held)
         };
         let mut left = counted.bytes();
         for ((source, roots), (unresolved, incomplete)) in reads.into_iter().zip(caveats) {
-            left = left.saturating_sub(unresolved.heap_bytes() + incomplete.heap_bytes());
-            counted.resize(work, left)?;
-            if let Some((nodes, packages)) = search.item(&roots, work)? {
+            let caveat = unresolved.heap_bytes() + incomplete.heap_bytes();
+            left = left.saturating_sub(caveat);
+            let item = search.item(&roots, work)?;
+            counted.resize(left)?;
+            if let Some((nodes, packages, mut held)) = item {
+                held.add(caveat)?;
                 let item = Dropped {
                     source,
                     nodes,
@@ -114,7 +131,7 @@ impl Relation {
                     unresolved,
                     incomplete,
                 };
-                found.push(item, work)?;
+                found.push_held(item, held)?;
             }
         }
         Ok(found)
@@ -128,23 +145,30 @@ impl Relation {
         work: &mut Work,
     ) -> Done<Option<Search<'_>>> {
         let size = self.nodes.len();
-        let below = self.onward(None, work)?;
+        let (below, mut scratch) = self.onward(None, work)?;
         work.steps(2 * size + self.targets.len() + asked.len())?;
+        let mut held = work.take(size * size_of::<u32>())?;
         let mut ids: FxMap<i32, u32> = FxMap::default();
         let mut distinct = Vec::new();
-        let node_of: Vec<u32> = self
-            .nodes
-            .iter()
-            .map(|&node| {
-                *ids.entry(node).or_insert_with(|| {
+        let mut node_of = Vec::with_capacity(size);
+        for &node in &self.nodes {
+            let id = match ids.get(&node) {
+                Some(&id) => id,
+                None => {
+                    scratch.room(&mut ids, 1)?;
+                    scratch.room(&mut distinct, 1)?;
+                    let id = distinct.len() as u32;
+                    ids.insert(node, id);
                     distinct.push(node);
-                    distinct.len() as u32 - 1
-                })
-            })
-            .collect();
-        let mut held =
-            work.take(ids.heap_bytes() + node_of.heap_bytes() + distinct.heap_bytes())?;
-        let targets: FxSet<i32> = self.targets.iter().copied().collect();
+                    id
+                }
+            };
+            node_of.push(id);
+        }
+        let mut targets: FxSet<i32> = FxSet::default();
+        scratch.room(&mut targets, self.targets.len())?;
+        targets.extend(self.targets.iter().copied());
+        held.add(distinct.len())?;
         let mut watched = vec![false; distinct.len()];
         for node in below.iter().filter(|node| !targets.contains(node)) {
             watched[ids[node] as usize] = true;
@@ -152,32 +176,29 @@ impl Relation {
         if !watched.contains(&true) {
             return Ok(None);
         }
-        let asked: FxSet<i32> = asked.iter().copied().collect();
+        let mut asked_set: FxSet<i32> = FxSet::default();
+        scratch.room(&mut asked_set, asked.len())?;
+        asked_set.extend(asked.iter().copied());
         let mut packages_of = Lists::default();
+        held.room(&mut packages_of.start, distinct.len())?;
         for &node in &distinct {
             let packages = named(node, work)?;
+            held.room(&mut packages_of.targets, packages.len())?;
             packages_of.targets.extend(
                 packages
                     .into_iter()
-                    .filter(|package| !asked.contains(package)),
+                    .filter(|package| !asked_set.contains(package)),
             );
             packages_of.start.push(packages_of.targets.len() as i32);
         }
         let mut dropping: FxSet<i32> = FxSet::default();
         for (id, &node) in distinct.iter().enumerate() {
             if watched[id] || targets.contains(&node) {
-                dropping.extend(packages_of.of(id as i32));
+                let packages = packages_of.of(id as i32);
+                scratch.room(&mut dropping, packages.len())?;
+                dropping.extend(packages);
             }
         }
-        let live = ids.heap_bytes()
-            + node_of.heap_bytes()
-            + distinct.heap_bytes()
-            + below.heap_bytes()
-            + targets.heap_bytes()
-            + asked.heap_bytes()
-            + packages_of.heap_bytes()
-            + dropping.heap_bytes();
-        held.resize(work, live)?;
         work.steps(distinct.len() + 2 * packages_of.targets.len())?;
         for (id, watched) in watched.iter_mut().enumerate() {
             if packages_of
@@ -193,8 +214,12 @@ impl Relation {
             &self.below,
             &self.nodes,
             |node| targets.contains(&node) || watched[ids[&node] as usize],
+            &mut scratch,
             work,
         )?;
+        let count = distinct.len();
+        let words = 2 * size + 4 * size * size_of::<u32>() + 2 * count * size_of::<u32>();
+        held.add(words)?;
         let relevant: Vec<bool> = (0..size as i32)
             .map(|state| hit[self.component(state)])
             .collect();
@@ -203,9 +228,10 @@ impl Relation {
             .iter()
             .map(|node| targets.contains(node))
             .collect();
-        let count = distinct.len();
-        drop((ids, distinct, below, targets, asked, dropping, hit));
-        let search = Search {
+        drop((
+            ids, distinct, below, targets, asked_set, dropping, hit, scratch,
+        ));
+        Ok(Some(Search {
             edges: &self.edges,
             nodes: &self.nodes,
             removed,
@@ -220,12 +246,7 @@ impl Relation {
             epoch: 0,
             queue: Vec::with_capacity(size),
             seeds: Vec::with_capacity(size),
-            _held: work.ticket(),
-        };
-        held.resize(work, search.heap_bytes())?;
-        Ok(Some(Search {
             _held: held,
-            ..search
         }))
     }
 }
@@ -233,7 +254,7 @@ impl Relation {
 impl Search<'_> {
     // K is what the roots reach avoiding removed states; the rest of what they reach lies
     // below a removed state, so the second search starts at those K or the roots enter.
-    fn item(&mut self, roots: &[i32], work: &mut Work) -> Done<Option<(Vec<i32>, Vec<i32>)>> {
+    fn item(&mut self, roots: &[i32], work: &mut Work) -> Done<Option<Item>> {
         self.epoch += 1;
         let epoch = self.epoch;
         self.queue.clear();
@@ -242,6 +263,7 @@ impl Search<'_> {
         for &root in roots {
             self.reach(root, epoch);
         }
+        let mut held = work.ticket();
         let mut kept = Vec::new();
         let mut head = 0;
         while let Some(&state) = self.queue.get(head) {
@@ -249,6 +271,7 @@ impl Search<'_> {
             let id = self.node_of[state as usize] as usize;
             if self.watched[id] && self.kept_node[id] != epoch {
                 self.kept_node[id] = epoch;
+                held.room(&mut kept, 1)?;
                 kept.push(id);
             }
             let next = self.edges.of(state);
@@ -267,10 +290,12 @@ impl Search<'_> {
             if self.listed_node[id] != epoch && (removed || self.kept_node[id] != epoch) {
                 self.listed_node[id] = epoch;
                 if !removed {
+                    held.room(&mut nodes, 1)?;
                     nodes.push(self.nodes[state as usize]);
                 }
                 let named = self.packages_of.of(id as i32);
                 work.steps(named.len())?;
+                held.room(&mut packages, named.len())?;
                 packages.extend(named);
             }
             let next = self.edges.of(state);
@@ -286,16 +311,22 @@ impl Search<'_> {
         if nodes.is_empty() {
             return Ok(None);
         }
-        for id in kept {
+        for &id in &kept {
             let named = self.packages_of.of(id as i32);
             work.steps(named.len())?;
             for package in named {
                 packages.remove(package);
             }
         }
+        drop(kept);
         charge_sort(nodes.len() + packages.len(), work)?;
         nodes.sort_unstable();
-        Ok(Some((nodes, sorted_unique(packages))))
+        held.add(packages.len() * size_of::<i32>())?;
+        let mut sorted = Vec::with_capacity(packages.len());
+        sorted.extend(packages);
+        sorted.sort_unstable();
+        held.shrink(nodes.heap_bytes() + sorted.heap_bytes());
+        Ok(Some((nodes, sorted, held)))
     }
 
     fn reach(&mut self, state: i32, epoch: u32) {
@@ -329,12 +360,19 @@ mod tests {
     fn holds_each_caveat_once() {
         let spec = Spec::compile(ROUTES).expect("spec");
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
-        let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let (model, _held) =
+            Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
         let from = spec.walks[model.walk].from;
-        let reading = Reading::read(&model, from, &[6, 7], None, &mut unmetered()).expect("read");
-        let relation =
-            Relation::build(Arc::new(reading), false, &[0], &[0, 2, 3], &mut unmetered())
-                .expect("build");
+        let (reading, held) =
+            Reading::read(&model, from, &[6, 7], None, &mut unmetered()).expect("read");
+        let relation = Relation::build(
+            Arc::new(reading),
+            Some(held),
+            &[0],
+            &[0, 2, 3],
+            &mut unmetered(),
+        )
+        .expect("build");
         let held = |keep: bool| {
             let mut work = unmetered();
             let found = relation
@@ -347,7 +385,7 @@ mod tests {
                 )
                 .expect("dropped");
             let caveats: usize = found.iter().map(|item| item.unresolved.heap_bytes()).sum();
-            (work.held, caveats, found.len())
+            (work.held(), caveats, found.len())
         };
         let (with, caveats, items) = held(true);
         let (without, _, _) = held(false);
