@@ -12,6 +12,15 @@ pub enum Packed {
     Steps(Arc<Steps>),
 }
 
+impl crate::cache::Shared for Packed {
+    fn shared(&self) -> bool {
+        match self {
+            Packed::Plain(list) => list.shared(),
+            Packed::Steps(steps) => steps.shared(),
+        }
+    }
+}
+
 pub struct Steps {
     len: usize,
     steps: Box<[u8]>,

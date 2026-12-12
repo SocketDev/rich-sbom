@@ -827,6 +827,8 @@ let handed: Built | undefined
 export class GraphQueryEngine {
   private readonly engine: NativeEngine
   readonly defaultMemoryLimit: number
+  /** The bytes kept cached between runs unless `setCacheLimit` sets another limit. */
+  readonly defaultCacheLimit: number
   private readonly sent = new Map<string, number>()
   private readonly kinds = new Set<string>()
   private turn: Promise<unknown> = Promise.resolve()
@@ -854,6 +856,16 @@ export class GraphQueryEngine {
       }
     }
     this.defaultMemoryLimit = this.engine.defaultMemoryLimit()
+    this.defaultCacheLimit = this.engine.defaultCacheLimit()
+  }
+
+  /** Keeps at most `bytes` of cache entries between runs, from the next run's start or end on. */
+  setCacheLimit(bytes: number): void {
+    try {
+      this.engine.setCacheLimit(bytes)
+    } catch (error) {
+      throw rethrown(error)
+    }
   }
 
   /**

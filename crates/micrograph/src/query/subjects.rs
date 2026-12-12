@@ -2,14 +2,15 @@ use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+use crate::cache::{Cache, Lookup};
 use crate::overlay::subject_graph::Graph;
 use crate::overlay::subject_index::SubjectIndex;
 use crate::query::ends::{Ends, Positions, words_for};
 use crate::spec::{Level, LiftForm, Spec, SpecLift, Subject, UnionPart};
-use crate::util::bytes::{HeapBytes, arc_bytes, table_bytes};
+use crate::util::bytes::{HeapBytes, arc_bytes, table_bytes, table_bytes_for};
 use crate::util::order::sort_cost;
-use crate::work::{Cache, Counted, Done, Fail, Held, Ticket, Work, error};
-use rustc_hash::FxHashMap as FxMap;
+use crate::work::{Counted, Done, Fail, Held, Ticket, Work, error};
+use rustc_hash::{FxHashMap as FxMap, FxHashSet};
 
 pub use crate::overlay::subject_index::List;
 use crate::overlay::subject_index::RootsAt;
@@ -112,6 +113,12 @@ pub struct SubjectSet {
     pub kind: String,
     pub rows: Arc<Rows>,
     pub complemented: bool,
+}
+
+impl crate::cache::Shared for SubjectSet {
+    fn shared(&self) -> bool {
+        crate::cache::Shared::shared(&self.rows)
+    }
 }
 
 /// A set's rows, counted toward the run that made them while alive.
@@ -557,13 +564,13 @@ impl Space {
         ]
     }
 
-    pub fn drop_run(&mut self, work: &Work) {
-        self.prefixes.drop_run(work);
-        self.by_last.drop_run(work);
-        self.listers.drop_run(work);
-        self.ranks.drop_run(work);
-        self.index.drop_run(work);
-        self.graph.drop_run(work);
+    pub fn evict(&mut self, victims: &FxHashSet<u64>) {
+        self.prefixes.evict(victims);
+        self.by_last.evict(victims);
+        self.listers.evict(victims);
+        self.ranks.evict(victims);
+        self.index.evict(victims);
+        self.graph.evict(victims);
     }
 
     pub fn new(spec: Arc<Spec>, graph: Graph) -> Done<Space> {
@@ -660,22 +667,29 @@ impl Space {
             return unanswerable("Only slots list a cell anchor");
         };
         let key = (above.kind(), slot);
-        if let Some(found) = self.listers.get(&key) {
-            return Ok(found.clone());
-        }
+        let frame = match self.listers.find(work, &key)? {
+            Lookup::Hit(found) => return Ok(found.clone()),
+            Lookup::Build(frame) => frame,
+        };
+        let mut building = work.ticket();
         let mut found: FxMap<i32, Vec<i32>> = FxMap::default();
         for &parent in self.graph.block(above.kind()) {
             let targets = self.graph.targets(parent, slot)?;
             work.steps(1 + targets.len())?;
             for &child in targets {
+                if !found.contains_key(&child) {
+                    building.room(&mut found, 1)?;
+                }
                 let parents = found.entry(child).or_default();
                 if parents.last() != Some(&parent) {
+                    building.room(parents, 1)?;
                     parents.push(parent);
                 }
             }
         }
         let found = Arc::new(found);
-        self.listers.keep_arc(work, key, found.clone())?;
+        drop(building);
+        self.listers.keep_arc(work, frame, key, found.clone())?;
         Ok(found)
     }
 
@@ -689,18 +703,21 @@ impl Space {
         work: &mut Work,
     ) -> Done<i32> {
         let key = (parent_kind, slot, parent);
-        if let Some(ranks) = self.ranks.get(&key) {
-            return Ok(ranks.get(&child).copied().unwrap_or(-1));
-        }
+        let frame = match self.ranks.find(work, &key)? {
+            Lookup::Hit(ranks) => return Ok(ranks.get(&child).copied().unwrap_or(-1)),
+            Lookup::Build(frame) => frame,
+        };
         let targets = self.graph.targets(parent, slot)?;
         work.steps(targets.len())?;
+        let building = work.take(table_bytes_for::<(i32, i32)>(targets.len()))?;
         let mut ranks = FxMap::with_capacity_and_hasher(targets.len(), Default::default());
         for (at, &target) in targets.iter().enumerate().rev() {
             ranks.insert(target, at as i32);
         }
         let rank = ranks.get(&child).copied().unwrap_or(-1);
         let bytes = ranks.heap_bytes();
-        self.ranks.keep(work, key, ranks, bytes)?;
+        drop(building);
+        self.ranks.keep(work, frame, key, ranks, bytes)?;
         Ok(rank)
     }
 
@@ -712,14 +729,17 @@ impl Space {
             subject,
             ..
         } = self.shapes[shape];
-        if let Some(known) = self.prefixes.get(&(anchor, a)) {
-            return Ok(known.clone());
-        }
+        let frame = match self.prefixes.find(work, &(anchor, a))? {
+            Lookup::Hit(known) => return Ok(known.clone()),
+            Lookup::Build(frame) => frame,
+        };
         let spec = self.spec.clone();
         let levels = &spec.subjects[subject].levels;
-        let mut rows = self.rows_above(levels, at, a, work)?;
+        let mut building = work.ticket();
+        let mut rows = self.rows_above(levels, at, a, work, &mut building)?;
         work.steps((rows.len() + 1) * (at + 1))?;
         rows.sort_unstable_by(|x, y| x.1.cmp(&y.1));
+        building.add(rows.len() * at * size_of::<i32>())?;
         let mut flat = Vec::with_capacity(rows.len() * at);
         for (nodes, _) in &rows {
             flat.extend_from_slice(nodes);
@@ -729,7 +749,10 @@ impl Space {
             width: at,
             count: rows.len(),
         });
-        self.prefixes.keep_arc(work, (anchor, a), found.clone())?;
+        drop(rows);
+        drop(building);
+        self.prefixes
+            .keep_arc(work, frame, (anchor, a), found.clone())?;
         Ok(found)
     }
 
@@ -739,23 +762,26 @@ impl Space {
         level: usize,
         node: i32,
         work: &mut Work,
+        held: &mut Ticket,
     ) -> Done<Vec<(Vec<i32>, Vec<i32>)>> {
         let first = levels.first().map(Level::kind);
         let (Some(here), Some(above)) = (
             levels.get(level),
             level.checked_sub(1).and_then(|at| levels.get(at)),
         ) else {
-            return Ok(if Some(self.graph.kind_of(node)) == first {
-                vec![(Vec::new(), Vec::new())]
-            } else {
-                Vec::new()
-            });
+            if Some(self.graph.kind_of(node)) != first {
+                return Ok(Vec::new());
+            }
+            let mut rows = Vec::new();
+            held.room(&mut rows, 1)?;
+            rows.push((Vec::new(), Vec::new()));
+            return Ok(rows);
         };
         let before = level.checked_sub(2).and_then(|at| levels.get(at));
         let mut rows = Vec::new();
         let listers = self.listers_of(here, above, work)?;
         for &parent in listers.get(&node).map_or(&[][..], Vec::as_slice) {
-            for (mut nodes, mut ranks) in self.rows_above(levels, level - 1, parent, work)? {
+            for (mut nodes, mut ranks) in self.rows_above(levels, level - 1, parent, work, held)? {
                 let grand = nodes.last().copied().unwrap_or(-1);
                 let rank = match (above, before) {
                     (Level::Slot { slot, .. }, Some(before)) => {
@@ -763,8 +789,11 @@ impl Space {
                     }
                     _ => parent,
                 };
+                held.room(&mut nodes, 1)?;
                 nodes.push(parent);
+                held.room(&mut ranks, 1)?;
                 ranks.push(rank);
+                held.room(&mut rows, 1)?;
                 rows.push((nodes, ranks));
             }
         }
@@ -1035,20 +1064,27 @@ impl Space {
         prefixes: &Prefixes,
         work: &mut Work,
     ) -> Done<Arc<ByLast>> {
-        if let Some(known) = self.by_last.get(&(anchor, a)) {
-            return Ok(known.clone());
-        }
+        let frame = match self.by_last.find(work, &(anchor, a))? {
+            Lookup::Hit(known) => return Ok(known.clone()),
+            Lookup::Build(frame) => frame,
+        };
         let Prefixes { flat, width, count } = prefixes;
         work.steps(*count)?;
+        let mut building = work.ticket();
         let mut by_last: ByLast = FxMap::default();
         for index in 0..*count {
-            by_last
-                .entry(flat[index * width + width - 1])
-                .or_default()
-                .push(index);
+            let last = flat[index * width + width - 1];
+            if !by_last.contains_key(&last) {
+                building.room(&mut by_last, 1)?;
+            }
+            let listed = by_last.entry(last).or_default();
+            building.room(listed, 1)?;
+            listed.push(index);
         }
         let by_last = Arc::new(by_last);
-        self.by_last.keep_arc(work, (anchor, a), by_last.clone())?;
+        drop(building);
+        self.by_last
+            .keep_arc(work, frame, (anchor, a), by_last.clone())?;
         Ok(by_last)
     }
 
@@ -1557,7 +1593,7 @@ mod tests {
     use crate::overlay::subject_graph::Graph;
     use crate::query::ends::Ends;
     use crate::spec::Spec;
-    use crate::testing::{ROUTE_DOCUMENT, ROUTES, Random};
+    use crate::testing::Random;
     use crate::util::bytes::arc_bytes;
     use crate::work::{Counted, Held, unmetered as work};
 
@@ -1729,7 +1765,7 @@ mod tests {
     }
 
     #[test]
-    fn reuses_the_caches_an_earlier_run_built() {
+    fn charges_a_later_run_what_an_earlier_one_built() {
         let mut space = space(&mut Random(0x9e37_79b9_7f4a_7c15));
         let mut held = || {
             let work = &mut work();
@@ -1739,31 +1775,12 @@ mod tests {
                     .each_path(&mut space, work, &mut |_, _| Ok(()))
                     .expect("paths");
             }
-            (work.held(), work.built)
+            (work.held(), work.spent, work.built)
         };
         let (first, again) = (held(), held());
-        assert!(first.0 > again.0);
-        assert!(first.1 > 0.0);
-        assert_eq!(again.1, 0.0);
-    }
-
-    #[test]
-    fn rebuilds_what_a_failed_run_kept() {
-        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
-        let records = Arc::new(Records::parse(&spec, ROUTE_DOCUMENT).expect("records"));
-        let mut space = Space::new(spec.clone(), Graph::new(&spec, records)).expect("space");
-        let list = |space: &mut Space| {
-            let mut work = work();
-            let legs = SubjectSet::universe(space, "leg", &mut work).expect("universe");
-            legs.each_path(space, &mut work, &mut |_, _| Ok(()))
-                .expect("paths");
-            work
-        };
-        let failed = list(&mut space);
-        assert!(failed.held() > 0.0);
-        space.drop_run(&failed);
-        let again = list(&mut space);
-        assert_eq!((again.held(), again.built), (failed.held(), failed.built));
+        assert_eq!((first.0, first.1), (again.0, again.1));
+        assert!(first.2 > 0.0);
+        assert_eq!(again.2, 0.0);
     }
 
     #[test]

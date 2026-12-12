@@ -951,13 +951,12 @@ impl Relation {
     /// keep comes with the ticket that counts it, which the relation holds.
     pub fn build(
         reading: Arc<Reading>,
-        holding: Option<Ticket>,
         targets: &[i32],
         unresolved: &[i32],
         work: &mut Work,
     ) -> Done<Relation> {
         work.steps(targets.len())?;
-        let mut held = holding.unwrap_or_else(|| work.ticket());
+        let mut held = work.ticket();
         let kept = held.bytes();
         let nodes = reading.nodes.len();
         let wanting = table_bytes_for::<i32>(targets.len());
@@ -2805,8 +2804,8 @@ mod tests {
         targets: &[i32],
         work: &mut Work,
     ) -> Done<Relation> {
-        let (reading, held) = Reading::read(model, from, sources, None, work)?;
-        Relation::build(Arc::new(reading), Some(held), targets, &[], work)
+        let (reading, _held) = Reading::read(model, from, sources, None, work)?;
+        Relation::build(Arc::new(reading), targets, &[], work)
     }
 
     #[test]
@@ -2828,11 +2827,9 @@ mod tests {
         )
         .expect("read");
         crossed_cycles(&graph, &components, &mut reading).expect("cycles");
-        model.drop_run(&reading);
         let build = |work: &mut Work| relation(&model, from, &sources, &[2], work);
         let mut free = unmetered();
         let relation = build(&mut free).expect("build");
-        model.drop_run(&free);
         let searching = relation.nodes.len() + relation.below.targets.len();
         let meter = Meter {
             budget: reading.spent + searching as f64,

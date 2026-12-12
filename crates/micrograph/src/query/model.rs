@@ -1,13 +1,14 @@
 use std::sync::{Mutex, PoisonError};
 
+use crate::cache::{Cache, Lookup};
 use crate::graph::records::Records;
 use crate::query::hits::{Components, Lists, Replace};
 use crate::spec::{Spec, Walk, WalkFlag};
-use crate::util::bytes::{HeapBytes, table_bytes_for};
-use crate::util::hybrid::{Chunks, HybridSet};
+use crate::util::bytes::{HeapBytes, arc_bytes, table_bytes_for};
+use crate::util::hybrid::{Chunk, Chunks, HybridSet};
 use crate::util::interner::Symbol;
 use crate::util::lists::try_for_each_strongly_connected;
-use crate::work::{Cache, Done, Groups, Paced, Ticket, Work, error};
+use crate::work::{Done, Groups, Paced, Ticket, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 pub const MANY: i32 = -1;
@@ -754,9 +755,10 @@ impl Model {
         };
         let key = of.shadow;
         let mut shadows = self.shadows.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(known) = shadows.sets.get(&key) {
-            return Ok(known.clone());
-        }
+        let frame = match shadows.sets.find(work, &key)? {
+            Lookup::Hit(known) => return Ok(known.clone()),
+            Lookup::Build(frame) => frame,
+        };
         let mut scratch = work.take(self.size * size_of::<bool>())?;
         let mut marked = vec![false; self.size];
         let mut found: Vec<u32> = Vec::new();
@@ -786,17 +788,15 @@ impl Model {
         let found = HybridSet::built(found, self.size as u32, &mut shadows.chunks, work)?;
         drop(marked);
         drop(scratch);
-        let bytes = found.heap_bytes();
-        shadows.sets.keep(work, key, found.clone(), bytes)?;
+        let bytes = found.heap_bytes() + found.chunks() * arc_bytes::<Chunk>();
+        shadows.sets.keep(work, frame, key, found.clone(), bytes)?;
         Ok(found)
     }
 
-    /// Drops the shadows `work`'s run built, saying whether others are left.
-    pub fn drop_run(&self, work: &Work) -> bool {
+    pub fn evict(&self, victims: &FxSet<u64>) {
         let mut shadows = self.shadows.lock().unwrap_or_else(PoisonError::into_inner);
-        shadows.sets.drop_run(work);
+        shadows.sets.evict(victims);
         shadows.chunks.prune();
-        !shadows.sets.is_empty()
     }
 
     pub fn name(&self, at: i32) -> Option<Symbol> {
@@ -885,7 +885,7 @@ mod tests {
     use crate::work::unmetered;
 
     #[test]
-    fn shares_a_shadow_between_contexts_and_drops_it_with_its_run() {
+    fn shares_a_shadow_between_contexts_and_charges_each_run_for_it() {
         let spec = Spec::compile(ROUTES).expect("spec");
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
         let (model, _held) =
@@ -902,10 +902,12 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(first.iter().collect::<Vec<u32>>(), [0]);
         assert_eq!(work.held(), held);
-        model.drop_run(&work);
-        let mut retry = unmetered();
-        let rebuilt = model.shadow(other, &mut retry).expect("shadow");
-        assert_eq!(rebuilt, first);
-        assert_eq!(retry.held(), held);
+        let mut later = unmetered();
+        let found = model.shadow(other, &mut later).expect("shadow");
+        assert_eq!(found, first);
+        assert_eq!(
+            (later.held(), later.spent, later.built),
+            (held, work.spent, 0.0)
+        );
     }
 }

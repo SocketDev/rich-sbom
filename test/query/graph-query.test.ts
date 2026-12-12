@@ -1083,7 +1083,7 @@ describe('query results', () => {
     expect(answered(await engine.run(plan)).value).toEqual(answered(large).value)
   })
 
-  it('charge what a run keeps to the run that builds it', async () => {
+  it('charge what a run keeps to every run that uses it', async () => {
     const doc = memberLayers(12)
     const fresh = () => queryEngine(MICRO_SBOM_SPEC, doc)
     const query = CROSSED.shortest(10)
@@ -1091,9 +1091,7 @@ describe('query results', () => {
     const plan = engine.compile(query)
     const first = await engine.run(plan)
     expect(first.stats.held).toBeGreaterThan(0)
-    const writing = (await engine.run(plan)).stats.held
-    expect(writing).toBeLessThan(first.stats.held)
-    expect((await engine.run(plan)).stats.held).toBe(writing)
+    expect((await engine.run(plan)).stats.held).toBe(first.stats.held)
 
     const limited = fresh()
     const over = await limited.run(limited.compile(query), { memoryLimit: 0 })
@@ -1153,7 +1151,7 @@ describe('query results', () => {
     const again = await universeNodes(value.universe)
     expect(again.steps).toBeGreaterThanOrEqual(nodes.length)
     expect(again.held).toBeGreaterThan(0)
-    expect(again.held).toBeLessThan(held)
+    expect(again.held).toBe(held)
     expect(await value.universe.nodes({ budget: 0 })).toMatchObject({ ok: false, error: { kind: 'steps' } })
     expect(await value.universe.nodes({ memoryLimit: again.held })).toMatchObject({ ok: true })
     expect(await value.universe.nodes({ memoryLimit: again.held - 1 })).toMatchObject({ ok: false, error: { kind: 'memory' } })
@@ -1164,7 +1162,7 @@ describe('query results', () => {
     const plan = engine.compile(Q.subjects('leg').where(Q.overlay('atlas.scenic').exists().on('route')))
     const first = await engine.run(plan)
     expect(first.stats.held).toBeGreaterThan(0)
-    expect((await engine.run(plan)).stats.held).toBeLessThan(first.stats.held)
+    expect((await engine.run(plan)).stats.held).toBe(first.stats.held)
     const limited = await engineOf(atlas())
     const over = await limited.run(limited.compile(Q.subjects('route').where(Q.overlay('atlas.scenic').exists())), {
       memoryLimit: 0,

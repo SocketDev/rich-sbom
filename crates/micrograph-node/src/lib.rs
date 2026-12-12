@@ -21,10 +21,10 @@ use serde::Deserialize;
 mod store;
 
 use micrograph::{
-    Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues,
-    Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Refusal, Rule, RunOptions, Spec,
-    SubjectSet, Universe, Unknown, UnknownParts, compile, core_problems, js_number,
-    read_optional_number,
+    Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Ledger, Limits, Meter, Node,
+    OverlayValues, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Refusal, Rule,
+    RunOptions, Spec, SubjectSet, Universe, Unknown, UnknownParts, compile, core_problems,
+    js_number, read_optional_number,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -309,6 +309,8 @@ pub struct NativeEngine {
     spec: Arc<Spec>,
     overlays: Mutex<Overlays>,
     default_memory_limit: f64,
+    default_cache_limit: f64,
+    ledger: Arc<Ledger>,
     engine: Arc<Mutex<Engine>>,
 }
 
@@ -367,6 +369,8 @@ impl NativeEngine {
             spec,
             overlays: Mutex::new(overlays),
             default_memory_limit: engine.default_memory_limit(),
+            default_cache_limit: engine.ledger().limit(),
+            ledger: engine.ledger().clone(),
             engine: Arc::new(Mutex::new(engine)),
         })
     }
@@ -374,6 +378,24 @@ impl NativeEngine {
     #[napi]
     pub fn default_memory_limit(&self) -> f64 {
         self.default_memory_limit
+    }
+
+    #[napi]
+    pub fn default_cache_limit(&self) -> f64 {
+        self.default_cache_limit
+    }
+
+    /// The bytes the engine keeps cached between runs, which takes effect as
+    /// a run starts or ends.
+    #[napi]
+    pub fn set_cache_limit(&self, bytes: f64) -> napi::Result<()> {
+        if bytes.is_nan() || bytes < 0.0 {
+            return Err(thrown(Fail::Type(format!(
+                "A cache limit is a number of bytes, not {bytes}"
+            ))));
+        }
+        self.ledger.set_limit(bytes);
+        Ok(())
     }
 
     /// The subject kinds of overlays a query names, as the host gives them.
@@ -577,7 +599,7 @@ fn guarded<T>(
     match panic::catch_unwind(AssertUnwindSafe(|| call(&mut engine))) {
         Ok(done) => done.map_err(thrown),
         Err(cause) => {
-            if let Ok(fresh) = engine.fresh() {
+            if let Ok(fresh) = engine.renewed() {
                 *engine = fresh;
             }
             Err(failed("engine", cause))

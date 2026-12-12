@@ -1,14 +1,15 @@
 use foldhash::HashMap as TextMap;
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::cache::{Cache, Lookup};
 use crate::query::ends::Ends;
 use crate::query::subjects::{SetBuilder, Space, SubjectSet};
 use crate::util::bytes::HeapBytes;
 use crate::util::js::canonical_json;
-use crate::work::{Cache, Done, Work, error};
+use crate::work::{Done, Work, error};
 
 /// One overlay's values as the host holds them: each subject path with the
 /// canonical text of its value, in the host's order.
@@ -54,7 +55,6 @@ pub enum Predicate {
 const EXISTS: &str = "\u{0}exists";
 
 struct ValueIndex {
-    revision: f64,
     kind: String,
     texts: TextMap<String, usize>,
     by_text: Vec<Vec<(i32, u32, i32)>>,
@@ -77,21 +77,18 @@ pub fn cell_of_path(space: &Space, kind: &str, path: &[i32]) -> Done<(i32, i32, 
 #[derive(Default)]
 pub struct OverlayIndex {
     indexes: Cache<String, ValueIndex>,
+    revision: f64,
 }
 
 impl OverlayIndex {
-    pub fn drop_run(&mut self, work: &Work) {
-        self.indexes.drop_run_nested(work, |index| {
-            index.sets.drop_run(work);
-            !index.sets.is_empty()
-        });
+    pub fn evict(&mut self, victims: &FxHashSet<u64>) {
+        self.indexes
+            .evict_nested(victims, |index| index.sets.evict(victims));
     }
 
     #[cfg(test)]
     pub fn indexed(&self, name: &str) -> Option<usize> {
-        self.indexes
-            .get(name)
-            .map(|index| index.sets.keys().count())
+        self.indexes.peek(name).map(|index| index.sets.len())
     }
 
     fn index(
@@ -101,20 +98,18 @@ impl OverlayIndex {
         name: &str,
         work: &mut Work,
     ) -> Done<&mut ValueIndex> {
-        let revision = overlays.revision;
-        if self
-            .indexes
-            .get(name)
-            .is_some_and(|known| known.revision == revision)
-        {
-            return Ok(self.indexes.entered(work, name)?.expect("indexed"));
+        if overlays.revision != self.revision {
+            self.indexes.clear();
+            self.revision = overlays.revision;
         }
-        self.indexes.remove(name);
+        let frame = match self.indexes.find(work, name)? {
+            Lookup::Hit(_) => return self.kept(work, name),
+            Lookup::Build(frame) => frame,
+        };
         let Some(kind) = overlays.kind_of(name) else {
             return error(format!("No overlay {name} names subjects"));
         };
         let mut built = ValueIndex {
-            revision,
             kind: kind.to_string(),
             texts: TextMap::default(),
             by_text: Vec::new(),
@@ -142,8 +137,15 @@ impl OverlayIndex {
             }
         }
         let bytes = built.heap_bytes();
-        self.indexes.keep(work, name.to_string(), built, bytes)?;
-        Ok(self.indexes.entered(work, name)?.expect("indexed"))
+        self.indexes
+            .keep(work, frame, name.to_string(), built, bytes)
+    }
+
+    fn kept(&mut self, work: &mut Work, name: &str) -> Done<&mut ValueIndex> {
+        match self.indexes.find(work, name)? {
+            Lookup::Hit(known) => Ok(known),
+            Lookup::Build(_) => error(format!("The overlay {name} was not indexed")),
+        }
     }
 
     /// The subjects of the overlay's own kind its predicate holds for.
@@ -160,9 +162,10 @@ impl OverlayIndex {
             Predicate::Exists => EXISTS.to_string(),
             Predicate::Eq(value) => canonical_json(value),
         };
-        if let Some(known) = index.sets.get(&text) {
-            return Ok(known.clone());
-        }
+        let frame = match index.sets.find(work, &text)? {
+            Lookup::Hit(known) => return Ok(known.clone()),
+            Lookup::Build(frame) => frame,
+        };
         let mut out = SetBuilder::new(space, &index.kind, work)?;
         let paired = space.is_paired(&index.kind)?;
         if let Some(&at) = index.texts.get(&text) {
@@ -176,18 +179,20 @@ impl OverlayIndex {
             }
         }
         let set = out.done(space, work)?;
-        index.sets.keep(work, text, set.clone(), 0)?;
+        index.sets.keep(work, frame, text, set.clone(), 0)?;
         Ok(set)
     }
 }
 
-// Sets count their own bytes, so the index counts only their slots and keys.
+impl crate::cache::Shared for ValueIndex {
+    fn shared(&self) -> bool {
+        false
+    }
+}
+
+// Its sets are entries of their own.
 impl HeapBytes for ValueIndex {
     fn heap_bytes(&self) -> usize {
-        self.kind.heap_bytes()
-            + self.texts.heap_bytes()
-            + self.by_text.heap_bytes()
-            + self.sets.slot_bytes()
-            + self.sets.keys().map(String::heap_bytes).sum::<usize>()
+        self.kind.heap_bytes() + self.texts.heap_bytes() + self.by_text.heap_bytes()
     }
 }

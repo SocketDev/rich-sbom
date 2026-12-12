@@ -44,6 +44,12 @@ impl Chunks {
         self.table.allocation_size()
     }
 
+    /// The bytes of the chunks some set still holds.
+    pub fn named(&self) -> usize {
+        let live = self.table.iter().filter(|known| known.strong_count() > 0);
+        live.count() * arc_bytes::<Chunk>()
+    }
+
     /// The most `get` adds to `bytes`: a chunk, and a grown table beside the
     /// one it copies, of at most twice the buckets a sweep's tombstones keep.
     fn most_one_more(&self) -> usize {
@@ -208,6 +214,15 @@ impl std::fmt::Debug for HybridSet {
 }
 
 // Its chunks are shared, so their table counts them.
+impl crate::cache::Shared for HybridSet {
+    fn shared(&self) -> bool {
+        match &self.0 {
+            Repr::Few { .. } => false,
+            Repr::Chunked(chunked) => crate::cache::Shared::shared(chunked),
+        }
+    }
+}
+
 impl HeapBytes for HybridSet {
     fn heap_bytes(&self) -> usize {
         match &self.0 {
@@ -366,9 +381,10 @@ impl HybridSet {
                 .flat_map(|(at, made)| each_in(made.words(), *at));
             return Ok(HybridSet::few_of(positions));
         }
-        let ticket = match kept {
-            Some(_) => work.ticket(),
-            None => work.take(arc_bytes::<Chunked>() + made.len() * size_of::<Slot>())?,
+        let mut ticket = work.take(arc_bytes::<Chunked>() + made.len() * size_of::<Slot>())?;
+        let building = match kept {
+            Some(_) => std::mem::replace(&mut ticket, work.ticket()),
+            None => work.ticket(),
         };
         let mut slots = Vec::with_capacity(made.len());
         for (at, made) in made {
@@ -378,11 +394,21 @@ impl HybridSet {
             };
             slots.push(Slot { at, chunk });
         }
-        Ok(HybridSet(Repr::Chunked(Arc::new(Chunked {
+        let set = HybridSet(Repr::Chunked(Arc::new(Chunked {
             count,
             slots: slots.into_boxed_slice(),
             _ticket: ticket,
-        }))))
+        })));
+        drop(building);
+        Ok(set)
+    }
+
+    /// The chunks the set holds, shared or not.
+    pub fn chunks(&self) -> usize {
+        match &self.0 {
+            Repr::Few { .. } => 0,
+            Repr::Chunked(chunked) => chunked.slots.len(),
+        }
     }
 
     pub fn len(&self) -> u32 {

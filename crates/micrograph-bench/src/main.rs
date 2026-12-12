@@ -134,13 +134,16 @@ const USAGE: &str = "usage: micrograph-bench <dir> list
        micrograph-bench <dir> <query> mem
        micrograph-bench <dir> <query> digest
        micrograph-bench <dir> <query> bound
+       micrograph-bench <dir> session <rounds>
 
 <dir> holds spec.json, doc.json, queries.json ({params, queries: [{name, node}]})
 and optionally overlays.json ([{name, kind, starts, paths, texts}]).
 MEMORY_LIMIT_MB sets the runs' memory limit: a number, or `default`.
 `bound` runs the query under a fraction of each limit it needs warm, and reports how far
 each refusal passed its limit and how far its allocations passed the bytes it counted;
-AUDIT_TRACE_MB prints where allocations first pass what is counted by that much.";
+AUDIT_TRACE_MB prints where allocations first pass what is counted by that much.
+`session` runs every query in turn on one engine, `rounds` times, and reports per round
+what the runs built and what the cache keeps; CACHE_LIMIT_MB sets its limit.";
 
 #[derive(Deserialize)]
 struct Query {
@@ -321,6 +324,10 @@ fn main() -> ExitCode {
         [dir, name, mem] if mem == "mem" => measured(dir, name),
         [dir, name, digest] if digest == "digest" => digested(dir, name),
         [dir, name, bound] if bound == "bound" => bounded(dir, name),
+        [dir, session, rounds] if session == "session" => rounds
+            .parse::<usize>()
+            .map_err(|_| USAGE.to_string())
+            .and_then(|rounds| sessions(dir, rounds)),
         _ => Err(USAGE.to_string()),
     };
     match outcome {
@@ -371,6 +378,56 @@ fn timed(dir: &str, name: &str, warm: bool, runs: usize) -> Result<(), String> {
         ms[0],
         ms[ms.len() / 2]
     );
+    Ok(())
+}
+
+fn sessions(dir: &str, rounds: usize) -> Result<(), String> {
+    let queries = Queries::read(dir)?;
+    let first = queries.queries.first().ok_or("no queries")?;
+    let setup = Setup::read(dir, &first.name)?;
+    let mut engine = setup.engine()?;
+    if let Ok(limit) = std::env::var("CACHE_LIMIT_MB") {
+        let limit = limit
+            .parse::<f64>()
+            .map_err(|_| format!("CACHE_LIMIT_MB is no number: {limit}"))?;
+        engine.ledger().set_limit(limit * 1024.0 * 1024.0);
+    }
+    println!("cache limit {} MB", mb(engine.ledger().limit()));
+    let kind_of = |name: &str| setup.overlays.kind_of(name).map(str::to_string);
+    let mut plans = Vec::new();
+    for query in &queries.queries {
+        let node = Node::parse(&query.node.to_string()).map_err(failed)?;
+        let plan = compile(&setup.spec, &node, &kind_of, LIMITS).map_err(failed)?;
+        plans.push((query.name.clone(), node, plan));
+    }
+    for round in 0..rounds {
+        let (mut built, mut found, mut most, mut failed_runs) = (0.0, 0, 0, 0);
+        for (_, node, plan) in &plans {
+            let mut params = micrograph::Params::default();
+            for name in &plan.params {
+                let values = setup.params.get(name).cloned().unwrap_or_default();
+                params.insert(name.clone(), ParamValue::Many(values));
+            }
+            let options = RunOptions {
+                params,
+                ..setup.options(&engine)?
+            };
+            let answer = engine
+                .run(node, plan, &options, setup.overlays.clone())
+                .map_err(failed)?;
+            failed_runs += usize::from(answer.outcome.is_err());
+            built += answer.stats.built;
+            found += usize::from(answer.stats.built == 0.0);
+            most = most.max(engine.ledger().bytes());
+        }
+        println!(
+            "round {round}: runs {} built nothing {found} failed {failed_runs} built {} MB cache kept {} MB, after a run at most {} MB",
+            plans.len(),
+            mb(built),
+            mb(engine.ledger().bytes() as f64),
+            mb(most as f64)
+        );
+    }
     Ok(())
 }
 

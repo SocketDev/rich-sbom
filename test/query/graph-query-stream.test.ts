@@ -153,6 +153,14 @@ function counted(largestBytes?: number): {
     defaultMemoryLimit(): number {
       return this.#engine.defaultMemoryLimit()
     }
+
+    defaultCacheLimit(): number {
+      return this.#engine.defaultCacheLimit()
+    }
+
+    setCacheLimit(bytes: number): void {
+      this.#engine.setCacheLimit(bytes)
+    }
     async start(node: string, params: string[], options: string): Promise<NativeCursor> {
       started++
       sent.push(options)

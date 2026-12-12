@@ -1,4 +1,5 @@
 mod build;
+mod cache;
 mod graph;
 mod lockfile;
 mod overlay;
@@ -11,6 +12,7 @@ mod util;
 mod work;
 
 pub use build::Builder;
+pub use cache::Ledger;
 pub use graph::document::Problem;
 pub use graph::problems::Validation;
 pub use graph::problems::core_problems;
