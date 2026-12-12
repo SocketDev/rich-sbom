@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::cache::{Cache, Lookup};
+use crate::cache::{Cache, Lookup, Shared};
 use crate::query::ends::Ends;
 use crate::query::subjects::{SetBuilder, Space, SubjectSet};
 use crate::util::bytes::HeapBytes;
@@ -184,9 +184,9 @@ impl OverlayIndex {
     }
 }
 
-impl crate::cache::Shared for ValueIndex {
+impl Shared for ValueIndex {
     fn shared(&self) -> bool {
-        false
+        self.sets.shared()
     }
 }
 

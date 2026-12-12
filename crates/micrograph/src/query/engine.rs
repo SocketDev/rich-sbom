@@ -2502,7 +2502,9 @@ impl Scope<'_> {
             }
             return Ok(totals.into_parts().0);
         }
-        totals.extend_from_slice(&vec![0.0; ends.len()])?;
+        for _ in ends {
+            totals.push(0.0)?;
+        }
         let (mut totals, held) = totals.into_parts();
         let slot_of = {
             let mut building = self

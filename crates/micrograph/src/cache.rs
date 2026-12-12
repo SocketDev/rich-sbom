@@ -165,9 +165,10 @@ impl<T: ?Sized> Shared for Arc<T> {
     }
 }
 
+// Its entries go one by one, and it with the last.
 impl<K, V> Shared for Cache<K, V> {
     fn shared(&self) -> bool {
-        false
+        !self.table.is_empty()
     }
 }
 
@@ -295,7 +296,7 @@ impl<K: Eq + Hash, V> Cache<K, V> {
     }
 
     /// Drops the victims nothing else holds, after `inner` drops those
-    /// within each value kept.
+    /// within each value.
     pub fn evict_nested(&mut self, victims: &FxHashSet<u64>, mut inner: impl FnMut(&mut V))
     where
         V: Shared,
@@ -303,8 +304,8 @@ impl<K: Eq + Hash, V> Cache<K, V> {
         let before = self.table.len();
         let ledger = &self.ledger;
         self.table.retain(|_, entry| {
+            inner(&mut entry.value);
             if !victims.contains(&entry.id) || entry.value.shared() {
-                inner(&mut entry.value);
                 return true;
             }
             if let Some(ledger) = ledger {
