@@ -274,9 +274,17 @@ impl NativeHeld {
         if Arc::ptr_eq(&self.bound, &from.bound) {
             return Err(invalid("Values copy into other values".into()));
         }
-        let store = locked(&self.store);
+        // Two stores lock in address order, so copies either way cannot wait on each other.
+        let (store, other) = if Arc::ptr_eq(&self.store, &from.store) {
+            (locked(&self.store), None)
+        } else if Arc::as_ptr(&self.store) < Arc::as_ptr(&from.store) {
+            let store = locked(&self.store);
+            (store, Some(locked(&from.store)))
+        } else {
+            let other = locked(&from.store);
+            (locked(&self.store), Some(other))
+        };
         unbroken(&store)?;
-        let other = (!Arc::ptr_eq(&self.store, &from.store)).then(|| locked(&from.store));
         let from_store = other.as_deref().unwrap_or(&store);
         unbroken(from_store)?;
         let source = locked(&from.bound);
@@ -340,7 +348,7 @@ impl Task for HeldWriteTask {
             store: self.store.clone(),
             size,
             cuts,
-            pieces: Arc::new(Mutex::new(pieces)),
+            pieces: Arc::new(Mutex::new(Some(pieces))),
         })
     }
 }
@@ -351,7 +359,8 @@ pub struct NativeText {
     store: Shared,
     size: usize,
     cuts: usize,
-    pieces: Arc<Mutex<Pieces>>,
+    // None once a read panicked midway, leaving the rest torn.
+    pieces: Arc<Mutex<Option<Pieces>>>,
 }
 
 #[napi]
@@ -374,7 +383,7 @@ pub struct TextTask {
     store: Shared,
     size: usize,
     cuts: usize,
-    pieces: Arc<Mutex<Pieces>>,
+    pieces: Arc<Mutex<Option<Pieces>>>,
     units: usize,
 }
 
@@ -390,11 +399,19 @@ impl Task for TextTask {
                 "The store dropped nodes since it was written".into(),
             )));
         }
-        let mut pieces = locked(&self.pieces);
+        let mut slot = locked(&self.pieces);
+        let Some(pieces) = slot.as_mut() else {
+            return Err(thrown(Fail::Error(
+                "The text failed in an earlier read".into(),
+            )));
+        };
         panic::catch_unwind(AssertUnwindSafe(|| {
             pieces.next(store.store.records(), self.units)
         }))
-        .map_err(|cause| failed("writer", cause))
+        .map_err(|cause| {
+            *slot = None;
+            failed("writer", cause)
+        })
     }
 
     fn resolve(&mut self, _: Env, piece: Option<String>) -> napi::Result<Option<String>> {
