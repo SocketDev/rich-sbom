@@ -261,19 +261,6 @@ const ABSENT = -1
 const TRUE = -2
 const OTHER = -3
 
-const slotLists = new WeakMap<GraphKind, readonly string[]>()
-
-// The slots an input gives the engine after its flags, each name once, in form order.
-function slotNamesOf(kind: GraphKind): readonly string[] {
-  let names = slotLists.get(kind)
-  if (!names) {
-    const flags = new Set(kind.flagNames)
-    names = [...new Set(kind.forms.flatMap(form => form.slots.map(slot => slot.name)))].filter(name => !flags.has(name))
-    slotLists.set(kind, names)
-  }
-  return names
-}
-
 function isInt32(value: unknown): value is number {
   return typeof value === 'number' && (value | 0) === value
 }
@@ -292,15 +279,13 @@ function encodeInput(spec: GraphSpec, fields: GraphBuilderInput, out: IntColumn)
       out.push(value === undefined ? ABSENT : OTHER)
     }
   }
-  for (const name of kind.flagNames) {
-    const value = fields[name]
-    out.push(value === undefined ? ABSENT : value === true ? TRUE : OTHER)
-  }
-  for (const name of slotNamesOf(kind)) {
+  for (const name of kind.inputMembers) {
     const value = fields[name]
     const targets: readonly unknown[] = Array.isArray(value) ? value : [value]
     if (value === undefined) {
       out.push(ABSENT)
+    } else if (value === true) {
+      out.push(TRUE)
     } else if (targets.every(isInt32)) {
       out.push(targets.length)
       for (const target of targets) {

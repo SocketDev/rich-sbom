@@ -61,6 +61,7 @@ export type GraphKind = {
   readonly forms: readonly GraphForm[]
   readonly defaultForm: GraphForm
   readonly discriminators: readonly string[]
+  readonly inputMembers: readonly string[]
 }
 
 export type GraphBreak = { readonly rule: string; readonly detail: string }
