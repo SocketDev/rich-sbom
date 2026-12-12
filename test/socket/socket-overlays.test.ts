@@ -37,7 +37,7 @@ describe('SOCKET_OVERLAYS', () => {
     overlays.set('socket.tooling', first, true)
     const doc = await overlays.document()
     expect(await validateMicroSBOM(JSON.stringify(doc), REGISTRY)).toEqual([])
-    const read = await MicroSBOMOverlays.load(doc, identity, REGISTRY)
+    const read = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY)
     expect(await encodedOverlays(read)).toEqual(await encodedOverlays(overlays))
   })
 
@@ -81,7 +81,7 @@ describe('SOCKET_OVERLAYS', () => {
     ).toThrow(/refuses/)
     const doc = await overlays.document()
     expect(await validateMicroSBOM(JSON.stringify(doc), REGISTRY)).toEqual([])
-    const read = await MicroSBOMOverlays.load(doc, identity, REGISTRY)
+    const read = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY)
     expect(await encodedOverlays(read)).toEqual(await encodedOverlays(overlays))
   })
 

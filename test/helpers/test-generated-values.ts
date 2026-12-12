@@ -82,7 +82,7 @@ export async function withValues(
   doc: unknown,
   seed: number,
 ): Promise<MicroSBOMOverlays<string, GeneratedValues>> {
-  const overlays = await MicroSBOMOverlays.load(microSBOMOf(doc), identity, GENERATED_REGISTRY)
+  const overlays = await MicroSBOMOverlays.load(JSON.stringify(microSBOMOf(doc)), identity, GENERATED_REGISTRY)
   const { store } = overlays
   const numbering = await store.numbering()
   const graph = storeSubjectGraph(store, numbering)

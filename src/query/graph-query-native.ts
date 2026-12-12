@@ -239,9 +239,10 @@ export type NativeRegistry = { readonly [registryBrand]: never }
 // for `setValue`, which sets it as `set` does. `set` and `copy` refuse with
 // `overlay:<rule>` as `documentOverlaysOf` does, `text:` for value text that is no I-JSON, and
 // `error:` for a path whose nodes are not its subject's kinds; `begin` opens an atomic batch that
-// `commit` keeps and `rollBack` drops whole. Values come back as JSON their declared type (§8)
-// accepted at `set`. `write` refuses with `error:` while a batch is open or a value names a subject
-// the document has no path for. Each refuses once the store has rolled back nodes a value names.
+// `commit` keeps and `rollBack` drops whole. Values come back as the text of a JSON array of what
+// their declared type (§8) accepted at `set`, `under`'s as one array of each subject's. `write`
+// refuses with `error:` while a batch is open or a value names a subject the document has no path
+// for. Each refuses once the store has rolled back nodes a value names.
 // Neither the values nor the store may change until `write` settles.
 export type NativeHeld = {
   overlay(key: string): number | null
@@ -254,8 +255,8 @@ export type NativeHeld = {
   rollBack(): void
   size(overlay: number): number
   holds(overlay: number, path: Int32Array): boolean
-  values(overlay: number, path: Int32Array): unknown[] | null
-  under(overlay: number, prefix: Int32Array): { readonly nodes: Int32Array; readonly values: unknown[][] }
+  values(overlay: number, path: Int32Array): string | null
+  under(overlay: number, prefix: Int32Array): { readonly nodes: Int32Array; readonly values: string }
   paths(overlay: number): Int32Array
   texts(overlay: number, numbering: NativeNumbering): { readonly positions: Int32Array; readonly texts: string[] }
   copy(from: NativeHeld, overlay: number, into: number, nodes: Int32Array): void
@@ -288,6 +289,8 @@ export type NativeLoadedOverlay = {
   readonly registered: boolean
   // Index in the declaration block; none for a built-in.
   readonly declaration?: number
+  // Subjects holding a value of it.
+  readonly valued: number
 }
 
 // In the order the read gave keys. `declaration`: the first index in the block of an equal
@@ -322,8 +325,8 @@ export type NativeLoaded = {
   treeReads(): number
   size(overlay: number): number
   holds(overlay: number, path: Int32Array): boolean
-  values(overlay: number, path: Int32Array): unknown[] | null
-  under(overlay: number, prefix: Int32Array): { readonly nodes: Int32Array; readonly values: unknown[][] }
+  values(overlay: number, path: Int32Array): string | null
+  under(overlay: number, prefix: Int32Array): { readonly nodes: Int32Array; readonly values: string }
   paths(overlay: number): Promise<Int32Array>
   overlayValues(
     overlay: number,

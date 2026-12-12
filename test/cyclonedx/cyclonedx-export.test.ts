@@ -56,7 +56,7 @@ const FIELDS: CycloneDXComponentsOf = {
 }
 
 async function loaded(doc: unknown, options: MicroSBOMLoadOptions = {}) {
-  return MicroSBOMOverlays.load(microSBOMOf(JSON.parse(JSON.stringify(doc))), identity, REGISTRY, options)
+  return MicroSBOMOverlays.load(JSON.stringify(microSBOMOf(JSON.parse(JSON.stringify(doc)))), identity, REGISTRY, options)
 }
 
 const COMPLETENESS: ReadonlyMap<JsonValue | undefined, ReferenceComponent['completeness']> = new Map([

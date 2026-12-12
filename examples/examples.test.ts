@@ -52,10 +52,9 @@ async function matches<Values>(
     streamed.push(chunk)
   }
   expect(streamed.join('')).toBe(macrograph)
-  const doc: unknown = JSON.parse(micrograph)
   expect(await validateMicroSBOM(micrograph, overlays.registry)).toEqual([])
   const loaded = await MicroSBOMOverlays.load(
-    doc,
+    micrograph,
     (id: string) => id,
     overlays.registry,
   )

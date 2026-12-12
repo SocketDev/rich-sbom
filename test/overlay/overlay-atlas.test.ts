@@ -24,7 +24,7 @@ function atlas(): { [member: string]: unknown } {
 async function overlaysOf(doc: unknown) {
   return GraphOverlays.read(
     await loadedAtlas(doc),
-    doc,
+    JSON.stringify(doc),
     ATLAS_OVERLAYS,
     ATLAS_BUILT_INS,
   )

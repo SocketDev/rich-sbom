@@ -1,28 +1,27 @@
 
+import { createHash } from 'node:crypto'
+
 import { describe, expect, it } from 'vitest'
 
 import { canonicalJson } from '../../src/util/canonical-json.js'
-import { xxh32 } from '../../src/util/xxh32.js'
+import { xxh32 } from '../helpers/test-xxh32.js'
 import { isObject } from '../../src/format/document.js'
 import {
   MICRO_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
 import { graphTypeDeclaration } from '../../src/overlay/overlay-type-declarations.js'
-import {
-  GRAPH_ITEM_FLOOR,
-  graphChunkSpot,
-  graphDigest,
-  graphItemBudget,
-} from '../../src/overlay/overlay-records.js'
+import { GRAPH_ITEM_FLOOR, graphItemBudget } from '../../src/overlay/overlay-records.js'
 import { GraphBudgetError } from '../../src/graph/graph-errors.js'
 import { MicroSBOMOverlays, composeMicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
-import { app, dep, identity, newStore, pkg } from '../helpers/test-utils.js'
+import { app, collected, dep, identity, newStore, pkg } from '../helpers/test-utils.js'
 import { declaredDocument } from '../helpers/test-declarations.js'
 
 import type { GraphOverlayValues } from '../../src/overlay/overlay-registry.js'
 import type { MicroSBOM } from '../../src/format/document.js'
+
+const digest = (value: unknown): Buffer => createHash('sha256').update(canonicalJson(value)).digest()
 
 const LINK_VALUE = graphTypeDeclaration({
   type: 'object',
@@ -152,9 +151,9 @@ describe('Chunked and shared values', () => {
       expect(names).toContain(name)
     }
     expect(await rules(doc)).toEqual([])
-    const read = await MicroSBOMOverlays.load(doc, identity, REGISTRY)
+    const read = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY)
     for (const name of ['example.affects', 'example.lines', 'example.rank'] as const) {
-      expect([...read.subjects(name)].length).toBe(PACKAGES)
+      expect((await collected(read.subjects(name))).length).toBe(PACKAGES)
     }
     const numbering = await overlays.store.numbering()
     const readNumbering = await read.store.numbering()
@@ -180,8 +179,8 @@ describe('Chunked and shared values', () => {
       REGISTRY,
       identity,
       [
-        await MicroSBOMOverlays.load(doc, identity, REGISTRY),
-        await MicroSBOMOverlays.load(doc, identity, REGISTRY),
+        await MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY),
+        await MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY),
       ],
     )
     expect(text(await composed.document())).toBe(text(doc))
@@ -201,7 +200,7 @@ describe('Chunked and shared values', () => {
     const doc = await overlays.document()
     expect(namesOf(doc)).toContain('example.rank/column/chunk')
     expect(await rules(doc)).toEqual([])
-    const read = await MicroSBOMOverlays.load(doc, identity, REGISTRY)
+    const read = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY)
     expect(text(await read.document())).toBe(text(doc))
   })
 
@@ -221,7 +220,7 @@ describe('Chunked and shared values', () => {
       return overlays.document()
     }
     const first = await alone(one)
-    const read = await MicroSBOMOverlays.load(first, identity, REGISTRY)
+    const read = await MicroSBOMOverlays.load(JSON.stringify(first), identity, REGISTRY)
     const numbering = await store.numbering()
     read.set('example.lines', [(await read.store.numbering()).node(numbering.position(two))], [...value])
     expect(text(await read.document())).toBe(expected)
@@ -229,8 +228,8 @@ describe('Chunked and shared values', () => {
       REGISTRY,
       identity,
       [
-        await MicroSBOMOverlays.load(first, identity, REGISTRY),
-        await MicroSBOMOverlays.load(await alone(two), identity, REGISTRY),
+        await MicroSBOMOverlays.load(JSON.stringify(first), identity, REGISTRY),
+        await MicroSBOMOverlays.load(JSON.stringify(await alone(two)), identity, REGISTRY),
       ],
     )
     expect(text(await composed.document())).toBe(expected)
@@ -298,7 +297,7 @@ describe('Refusing lists not chunked as §8 says', () => {
   // whose digest cuts nowhere either.
   const runs = cut
     .map((upper, at) => [...kept.filter(n => n > (cut[at - 1] ?? 0) && n < upper).slice(-70), upper])
-    .filter(run => run.length === 71 && graphDigest(run).readUInt32BE(0) >= 2 ** 28)
+    .filter(run => run.length === 71 && digest(run).readUInt32BE(0) >= 2 ** 28)
   const run = (at: number) => runs[at] ?? []
   const chunks = (...children: number[]) => ({ n: 'example.lines//entries/chunks', v: children })
 
@@ -406,11 +405,11 @@ describe('Bounding values as read', () => {
   it('reads repeated chunks within the host’s item budget', async () => {
     const doc = await repeated(2)
     expect(await rules(doc)).toEqual([])
-    const read = await MicroSBOMOverlays.load(doc, identity, REGISTRY)
-    const [path = []] = read.subjects('example.lines')
+    const read = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY)
+    const [path = []] = await collected(read.subjects('example.lines'))
     expect(read.get('example.lines', path)).toHaveLength(16384 * 64)
     await expect(
-      MicroSBOMOverlays.load(doc, identity, REGISTRY, { itemBudget: 16384 * 64 }),
+      MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY, { itemBudget: 16384 * 64 }),
     ).rejects.toEqual(new GraphBudgetError('itemBudget', 16384 * 64))
   })
 
@@ -418,7 +417,7 @@ describe('Bounding values as read', () => {
     const doc = await repeated(5)
     expect(JSON.stringify(doc).length).toBeLessThan(40_000)
     const refused = new GraphBudgetError('itemBudget', GRAPH_ITEM_FLOOR)
-    await expect(MicroSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toEqual(refused)
+    await expect(MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY)).rejects.toEqual(refused)
     await expect(validateMicroSBOM(JSON.stringify(doc), REGISTRY)).rejects.toEqual(refused)
   })
 
@@ -445,11 +444,11 @@ describe('Bounding values as read', () => {
     const doc = await overlays.document()
     expect(graphItemBudget(doc)).toBeGreaterThan(GRAPH_ITEM_FLOOR)
     await expect(
-      MicroSBOMOverlays.load(doc, identity, REGISTRY, { itemBudget: GRAPH_ITEM_FLOOR }),
+      MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY, { itemBudget: GRAPH_ITEM_FLOOR }),
     ).rejects.toEqual(new GraphBudgetError('itemBudget', GRAPH_ITEM_FLOOR))
     expect(await rules(doc)).toEqual([])
-    const read = await MicroSBOMOverlays.load(doc, identity, REGISTRY)
-    expect([...read.subjects('example.affects')]).toHaveLength(160)
+    const read = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY)
+    expect(await collected(read.subjects('example.affects'))).toHaveLength(160)
   }, 60_000)
 
   async function least(accepts: (itemBudget: number) => Promise<unknown>): Promise<number> {
@@ -477,7 +476,7 @@ describe('Bounding values as read', () => {
   }
 
   const loading = (doc: unknown) =>
-    least(itemBudget => MicroSBOMOverlays.load(doc, identity, REGISTRY, { itemBudget }))
+    least(itemBudget => MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY, { itemBudget }))
   const validating = (doc: unknown) =>
     least(async itemBudget => {
       expect(await validateMicroSBOM(JSON.stringify(doc), REGISTRY, { itemBudget })).toEqual([])
@@ -534,7 +533,7 @@ describe('Bounding values as read', () => {
       chunks.push({ n: 'example.lines/entries/chunks', v: Array(64).fill(level - 1) })
     }
     const doc = withChunks(await lines(1), chunks, { entries: 4 })
-    await expect(MicroSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toEqual(
+    await expect(MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY)).rejects.toEqual(
       new GraphBudgetError('itemBudget', GRAPH_ITEM_FLOOR),
     )
   })
@@ -547,7 +546,7 @@ describe('Bounding values as read', () => {
     }
     const doc = withChunks(await lines(2), chunks, { entries: [depth - 1] })
     expect(await rules(doc)).toEqual(['O4'])
-    await expect(MicroSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toThrow(
+    await expect(MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY)).rejects.toThrow(
       'O4: overlay example.lines/value of declaration 0 is not chunked as §8 says',
     )
   })
@@ -569,13 +568,5 @@ describe('Reading chunks', () => {
     const doc = await overlays.document()
     expect(JSON.stringify(unscopedOf(doc))).not.toContain('aliases')
     expect(await rules(doc)).toEqual([])
-  })
-})
-
-describe('Chunk trees', () => {
-  it('escapes spots as JSON Pointer does', () => {
-    expect(graphChunkSpot('x', ['value', 'a/b', 'c~d', ''])).toBe(
-      'x/value/a~1b/c~0d/',
-    )
   })
 })

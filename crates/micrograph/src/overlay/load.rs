@@ -282,7 +282,7 @@ pub struct ReadScope {
     pub reading: Reading,
 }
 
-/// `graphScopePositions`: each step an index in the block of its level's
+/// Each step an index in the block of its level's
 /// kind (§8), none where a step is past its block.
 pub fn scope_positions(
     spec: &Spec,
@@ -399,7 +399,7 @@ pub fn scope_count_error(
     }
 }
 
-/// `graphOverlayValueCheck`: a subject's value as read, each of its values one its spec accepts (O3).
+/// A subject's value as read, each of its values one its spec accepts (O3).
 pub struct ValueCheck<'a> {
     name: &'a str,
     repeatable: bool,

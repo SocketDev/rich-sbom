@@ -1178,58 +1178,6 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     }
   })
 
-  it.for([
-    [
-      'a column of a count past the string',
-      { values: [1], column: '0' },
-      2 ** 40,
-    ],
-    [
-      'one run of a count past 2^31',
-      { values: [1], column: '0', lengths: [2 ** 32] },
-      2 ** 31,
-    ],
-    [
-      'positions past the count',
-      { at: [0, 2 ** 31], entries: [1, 1] },
-      2 ** 31,
-    ],
-    ['no form', { at: [0] }, 1],
-  ] as const)(
-    'the form reader refuses %s',
-    async ([, form, subjects], { expect }) => {
-      expect(
-        await run('readForm', { form, subjects, positions: [0] }, { ms: 5000 }),
-      ).toMatchObject(threw('GraphOverlayError', 'O2'))
-    },
-  )
-
-  it('the form reader reads a run of 2^31 subjects without a column of them', async ({
-    expect,
-  }) => {
-    const form = { values: [1, 2], column: '01', lengths: [2 ** 31 - 1, 1] }
-    expect(
-      await run('readForm', {
-        form,
-        subjects: 2 ** 31,
-        positions: [0, 2 ** 31 - 1],
-      }),
-    ).toMatchObject(returned([1, 2]))
-  })
-
-  it('the form reader reads a position past 2^32 at its subject', async ({
-    expect,
-  }) => {
-    const form = { at: [2 ** 32], entries: ['far'] }
-    expect(
-      await run('readForm', {
-        form,
-        subjects: 2 ** 33,
-        positions: [0, 2 ** 32],
-      }),
-    ).toMatchObject(returned([null, 'far']))
-  })
-
   it.for([1, 2, 3, 4])(
     'refuses broken documents only with typed errors, seed %i',
     async (seed, { expect }) => {

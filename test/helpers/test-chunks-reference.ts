@@ -4,7 +4,7 @@ import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import { graphValueCheck } from '../../src/graph/graph-spec.js'
 import { graphKeyedRecord } from '../../src/overlay/overlay-declarations.js'
 import { canonicalJson, compareCodeUnits } from '../../src/util/canonical-json.js'
-import { xxh32 } from '../../src/util/xxh32.js'
+import { xxh32 } from './test-xxh32.js'
 
 import type { GraphRecordBlock, GraphValueType } from '../../src/graph/graph-spec.js'
 

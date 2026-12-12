@@ -31,7 +31,7 @@ const KINDS: readonly MicroSBOMSubjectKind[] = [
 
 describe('GraphSubjectIndex', () => {
   it.for([reactor, replaced])(
-    'counts, finds and names each subject under each scope as the walk lists it, %#',
+    'lists each subject below each of its prefixes as the walk lists it, %#',
     async fixture => {
       const { store } = fixture(newStore())
       const graph = storeSubjectGraph(store, await store.numbering())
@@ -43,36 +43,30 @@ describe('GraphSubjectIndex', () => {
         })
         const depth = MICRO_SBOM_SUBJECT_PATHS[kind].length
         for (const path of paths) {
-          for (let length = 0; length <= depth; length++) {
-            const scope = path.slice(0, length)
-            const under = paths.filter(other =>
-              scope.every((at, level) => other[level] === at),
-            )
-            expect(await index.count(kind, scope)).toBe(under.length)
-            const position = index.offset(kind, scope, path)
-            expect(under[position]).toEqual(path)
-            expect(index.pathAt(kind, scope, position)).toEqual(path)
+          for (let length = 0; length < depth; length++) {
+            const prefix = path.slice(0, length)
+            const below = paths
+              .filter(other => prefix.every((at, level) => other[level] === at))
+              .map(other => other[length])
+            const listed = [...(await index.listBelow(kind, prefix))]
+            expect(listed.filter(node => below.includes(node))).toEqual([...new Set(below)])
           }
         }
-        expect(await index.count(kind, [graph.size])).toBeUndefined()
       }
     },
   )
 
   it('charges its meter for the trees it walks, past the limit with a typed error', async () => {
-    const { store, producer } = reactor(newStore())
-    const numbering = await store.numbering()
-    const graph = storeSubjectGraph(store, numbering)
+    const { store } = reactor(newStore())
+    const graph = storeSubjectGraph(store, await store.numbering())
     const meter = new MicroSBOMTreeMeter()
-    await new MicroSBOMSubjectIndex(graph, meter).count('use', [])
+    await new MicroSBOMSubjectIndex(graph, meter).forEach('use', () => undefined)
     expect(meter.used).toBeGreaterThan(0)
     const limited = new MicroSBOMSubjectIndex(
       graph,
       new MicroSBOMTreeMeter(meter.used - 1),
     )
-    await expect(
-      limited.count('use', [numbering.position(producer)]),
-    ).rejects.toThrow(MicroSBOMBudgetError)
+    await expect(limited.forEach('use', () => undefined)).rejects.toThrow(MicroSBOMBudgetError)
   })
 })
 

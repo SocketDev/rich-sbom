@@ -7,8 +7,8 @@ use napi::{Env, Task};
 use napi_derive::napi;
 
 use micrograph::{
-    Fail, LoadOptions, Loaded, Numbering, OverlayValues, Refusal, Registry, Spec, UnknownParts,
-    ValueId, held_values, load_overlays,
+    Fail, LoadOptions, Loaded, Numbering, OverlayValues, Refusal, Registry, Spec, Unknown,
+    UnknownParts, ValueId, ValuePool, held_values, load_overlays,
 };
 
 use crate::held::{NativeHeld, NativeHeldTexts};
@@ -35,13 +35,34 @@ impl Bound {
             .map(|&node| self.numbering.position(node).map(|at| at as i32))
             .collect()
     }
+}
 
-    fn json(&self, values: &[ValueId]) -> Vec<serde_json::Value> {
-        values
-            .iter()
-            .map(|&value| self.loaded.values.json(value))
-            .collect()
+/// `values` as a JSON array of their canonical texts.
+pub(crate) fn listed(pool: &ValuePool, values: &[ValueId], into: &mut String) {
+    into.push('[');
+    for (at, &value) in values.iter().enumerate() {
+        if at > 0 {
+            into.push(',');
+        }
+        pool.write(value, into);
     }
+    into.push(']');
+}
+
+/// Each of `lists` as `listed` writes it, in one JSON array.
+pub(crate) fn listed_all<'a>(
+    pool: &ValuePool,
+    lists: impl IntoIterator<Item = &'a [ValueId]>,
+) -> String {
+    let mut into = String::from("[");
+    for (at, values) in lists.into_iter().enumerate() {
+        if at > 0 {
+            into.push(',');
+        }
+        listed(pool, values, &mut into);
+    }
+    into.push(']');
+    into
 }
 
 /// The node at each of `path`'s positions in `numbering`.
@@ -95,6 +116,8 @@ pub struct NativeLoadedOverlay {
     pub registered: bool,
     /// The index in the declaration block of its declaration; none for a built-in.
     pub declaration: Option<u32>,
+    /// How many subjects hold a value of it.
+    pub valued: u32,
 }
 
 /// An overlay or shared type the read gave a key, in the order it did.
@@ -120,11 +143,12 @@ pub struct NativeDeclarationMembers {
     pub unknown: String,
 }
 
-/// Subjects of an overlay under a scope: each one's last node, and its values.
+/// Subjects of an overlay under a scope: each one's last node, and its
+/// values, a JSON array of each one's list of values.
 #[napi(object, object_from_js = false)]
-pub struct NativeLoadedUnder {
+pub struct NativeUnder {
     pub nodes: Int32Array,
-    pub values: Vec<Vec<serde_json::Value>>,
+    pub values: String,
 }
 
 #[napi(object, object_to_js = false)]
@@ -172,7 +196,7 @@ impl NativeLoaded {
         self.facts.owners.clone()
     }
 
-    /// Each record of the document's declaration block.
+    /// Each record of the document's declaration block it did not read around (E3).
     #[napi]
     pub fn declarations(&self) -> Vec<NativeDeclarationMembers> {
         self.facts.declarations.clone()
@@ -219,45 +243,47 @@ impl NativeLoaded {
         })
     }
 
-    /// The values of `overlay` the subject `path` holds, a repeatable
-    /// overlay's in the order of their canonical JSON; none for no value.
-    #[napi(catch_unwind, ts_return_type = "unknown[] | null")]
-    pub fn values(
-        &self,
-        overlay: u32,
-        path: Int32ArraySlice<'_>,
-    ) -> napi::Result<Option<Vec<serde_json::Value>>> {
+    /// The values of `overlay` the subject `path` holds as a JSON array, a
+    /// repeatable overlay's in the order of their canonical JSON; none for
+    /// no value.
+    #[napi(catch_unwind)]
+    pub fn values(&self, overlay: u32, path: Int32ArraySlice<'_>) -> napi::Result<Option<String>> {
         reading(self, None, |bound| {
             let Some(positions) = bound.positions(&path) else {
                 return Ok(None);
             };
             let values = bound.loaded.values(overlay as usize, &positions)?;
-            Ok(values.map(|values| bound.json(&values)))
+            Ok(values.map(|values| {
+                let mut text = String::new();
+                listed(&bound.loaded.values, &values, &mut text);
+                text
+            }))
         })
     }
 
     /// The subjects of `overlay` under the scope `prefix`, one node short of
     /// their paths, in walk order.
     #[napi(catch_unwind)]
-    pub fn under(
-        &self,
-        overlay: u32,
-        prefix: Int32ArraySlice<'_>,
-    ) -> napi::Result<NativeLoadedUnder> {
+    pub fn under(&self, overlay: u32, prefix: Int32ArraySlice<'_>) -> napi::Result<NativeUnder> {
         reading(self, None, |bound| {
             let found = match bound.positions(&prefix) {
                 Some(positions) => bound.loaded.under(overlay as usize, &positions)?,
                 None => Vec::new(),
             };
-            let mut nodes = Vec::with_capacity(found.len());
-            let mut values = Vec::with_capacity(found.len());
-            let mut node = Vec::with_capacity(1);
-            for (position, held) in found {
-                nodes_at(&bound.numbering, &bound.spec, &[position], &mut node)?;
-                nodes.push(node[0]);
-                values.push(bound.json(&held));
-            }
-            Ok(NativeLoadedUnder {
+            let nodes = found
+                .iter()
+                .map(|&(position, _)| {
+                    usize::try_from(position)
+                        .ok()
+                        .and_then(|at| bound.numbering.node(&bound.spec, at))
+                        .ok_or_else(|| Fail::Error(format!("No node at position {position}")))
+                })
+                .collect::<Result<Vec<i32>, Fail>>()?;
+            let values = listed_all(
+                &bound.loaded.values,
+                found.iter().map(|(_, held)| held.as_slice()),
+            );
+            Ok(NativeUnder {
                 nodes: Int32Array::new(nodes),
                 values,
             })
@@ -268,7 +294,7 @@ impl NativeLoaded {
     /// one after another.
     #[napi(ts_return_type = "Promise<Int32Array>")]
     pub fn paths(&self, overlay: u32) -> AsyncTask<StoreTask<Vec<i32>>> {
-        self.task(None, move |bound| {
+        self.task(move |bound| {
             let mut paths = Vec::new();
             let mut nodes = Vec::new();
             let Bound {
@@ -309,18 +335,12 @@ impl NativeLoaded {
             .ok_or_else(|| thrown(Fail::Error(format!("No overlay at {overlay}"))))?;
         let loaded = self.clone();
         Ok(StoreTask::of(self.store.clone(), move |_| {
-            intact(&loaded, Some(extent))?;
             // A copy, so the walk leaves the held values free to change.
-            let (held_paths, held_texts) = match held_overlay {
-                None => (HashSet::new(), (Vec::new(), Vec::new())),
-                Some(at) => held.reading(|held| {
-                    let paths: HashSet<Vec<i32>> =
-                        held.paths(at as usize).map(<[i32]>::to_vec).collect();
-                    (paths, held.texts(at as usize, &numbering))
-                })?,
+            let (held_positions, held_texts) = match held_overlay {
+                None => (Vec::new(), Vec::new()),
+                Some(at) => held.reading(|held| held.texts(at as usize, &numbering))?,
             };
-            let mut bound = locked(&loaded.bound);
-            let values = loaded.read_bound(&mut bound, |bound| {
+            let values = reading(&loaded, Some(extent), |bound| {
                 let mut values = OverlayValues {
                     starts: vec![0],
                     paths: Vec::new(),
@@ -342,16 +362,14 @@ impl NativeLoaded {
                     .ok_or_else(|| Fail::Error(format!("The spec has no subject kind {kind}")))?
                     .kinds
                     .len();
+                let shadowed: HashSet<&[i32]> = held_positions.chunks(width).collect();
                 let (mut nodes, mut subject) = (Vec::new(), Vec::new());
                 loaded.each_at(overlay as usize, &mut |pool, path, value| {
-                    nodes_at(read, spec, path, &mut nodes)?;
-                    if held_paths.contains(&nodes) {
-                        return Ok(());
-                    }
                     subject.clear();
                     match to {
                         None => subject.extend_from_slice(path),
                         Some(to) => {
+                            nodes_at(read, spec, path, &mut nodes)?;
                             for &node in &nodes {
                                 subject.push(to.position(node).ok_or_else(|| {
                                     Fail::Error(
@@ -362,6 +380,9 @@ impl NativeLoaded {
                             }
                         }
                     }
+                    if shadowed.contains(subject.as_slice()) {
+                        return Ok(());
+                    }
                     for &value in held_values(repeatable, pool, &value) {
                         values.paths.extend_from_slice(&subject);
                         values.starts.push(values.paths.len() as u32);
@@ -369,17 +390,13 @@ impl NativeLoaded {
                     }
                     Ok(())
                 })?;
-                let (positions, texts) = held_texts;
-                for (text, path) in texts.into_iter().zip(positions.chunks(width)) {
+                for (text, path) in held_texts.into_iter().zip(held_positions.chunks(width)) {
                     values.paths.extend_from_slice(path);
                     values.starts.push(values.paths.len() as u32);
                     values.texts.push(text);
                 }
                 Ok(values)
             })?;
-            drop(bound);
-            // A roll-back may land while the walk runs.
-            intact(&loaded, Some(extent))?;
             Ok(NativeOverlayValues {
                 values: Arc::new(values),
                 numbering,
@@ -392,13 +409,10 @@ impl NativeLoaded {
 impl NativeLoaded {
     fn task<T: Settled>(
         &self,
-        numbered: Option<(usize, usize)>,
         work: impl FnOnce(&mut Bound) -> Read<T> + Send + 'static,
     ) -> AsyncTask<StoreTask<T>> {
         let loaded = self.clone();
-        StoreTask::of(self.store.clone(), move |_| {
-            reading(&loaded, numbered, work)
-        })
+        StoreTask::of(self.store.clone(), move |_| reading(&loaded, None, work))
     }
 
     /// Refuses once the store, already locked, dropped nodes the values or
@@ -505,6 +519,7 @@ fn facts_of(loaded: &Loaded, spec: &Spec) -> Facts {
                     repeatable: overlay.repeatable,
                     registered: owner.is_some_and(|owner| owner.registered),
                     declaration: owner.and_then(declaration),
+                    valued: overlay.valued as u32,
                 }
             })
             .collect(),
@@ -522,6 +537,11 @@ fn facts_of(loaded: &Loaded, spec: &Spec) -> Facts {
         declarations: loaded
             .declarations
             .iter()
+            .filter(|(at, _)| {
+                !loaded.unknown.parts().iter().any(
+                    |part| matches!(part, Unknown::Declaration { at: skipped, .. } if skipped == at),
+                )
+            })
             .map(|(at, members)| {
                 let (known, unknown) = members.texts();
                 NativeDeclarationMembers {

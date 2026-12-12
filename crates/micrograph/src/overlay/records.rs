@@ -201,7 +201,7 @@ fn named_under(name: &str, declared: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// `graphOverlayRecords`: a document's records, each named by its owner's key.
+/// A document's records, each named by its owner's key.
 pub struct OverlayRecords {
     pub declarations: Vec<(usize, Arc<Declared>)>,
     /// Each declaration record's members, by its index in the block.

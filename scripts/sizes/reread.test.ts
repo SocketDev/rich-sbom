@@ -21,8 +21,7 @@ async function rereads(inputs: readonly SizesJson[]): Promise<void> {
   for (const input of inputs) {
     const { overlays } = await sizesBuilt(input)
     const text = await sizesMicrograph(overlays)
-    const doc: unknown[] = JSON.parse(text)
-    const loaded: SizesOverlays = await MicroSBOMOverlays.load(doc, identity, SIZES_REGISTRY)
+    const loaded: SizesOverlays = await MicroSBOMOverlays.load(text, identity, SIZES_REGISTRY)
     expect(await sizesMicrograph(loaded)).toBe(text)
     expect(await composed(loaded, overlays)).toBe(text)
     if (previous) {

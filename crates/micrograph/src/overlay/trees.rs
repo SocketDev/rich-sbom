@@ -81,7 +81,7 @@ impl Marks {
     }
 }
 
-/// `GraphSubjectIndex`: lists each distinct tree once and counts subjects
+/// Lists each distinct tree once and counts subjects
 /// from the lists, so a group many members share is walked once whatever its
 /// subjects number.
 pub struct Trees {

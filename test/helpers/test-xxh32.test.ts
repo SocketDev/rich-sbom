@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { xxh32, xxh32Bytes } from '../../src/util/xxh32.js'
+import { xxh32, xxh32Bytes } from './test-xxh32.js'
 
 // xxHash's sanity buffer (cli/xsum_sanity_check.c, XSUM_fillTestBuffer).
 function sanityBuffer(length: number): Uint8Array {

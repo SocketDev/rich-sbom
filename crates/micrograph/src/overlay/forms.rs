@@ -648,4 +648,188 @@ mod tests {
             matches!(refusal, crate::overlay::error::Refusal::Overlay(error) if error.message() == "O3: overlay x has values out of order or repeated")
         );
     }
+
+    fn form(pool: &mut Pool, members: serde_json::Value) -> FormRecord {
+        let mut list = |name: &str| match members.get(name) {
+            None => Member::Absent,
+            Some(serde_json::Value::Array(elements)) => Member::List(
+                elements
+                    .iter()
+                    .map(|element| pool.add(element).unwrap())
+                    .collect(),
+            ),
+            Some(_) => Member::Other,
+        };
+        let (at, lengths, values, entries) =
+            (list("at"), list("lengths"), list("values"), list("entries"));
+        let column = match members.get("column") {
+            None => Column::Absent,
+            Some(serde_json::Value::String(text)) => Column::Text(text.clone()),
+            Some(_) => Column::Other,
+        };
+        FormRecord {
+            at,
+            lengths,
+            values,
+            entries,
+            column,
+        }
+    }
+
+    fn read_of(
+        members: serde_json::Value,
+        subjects: f64,
+        positions: &[f64],
+    ) -> Read<Vec<serde_json::Value>> {
+        let mut pool = Pool::default();
+        let record = form(&mut pool, members);
+        let reading = read_form("x", &pool, &record, subjects, true)?;
+        Ok(positions
+            .iter()
+            .map(|&at| match reading.index_at(at) {
+                Some(index) => pool.json(reading.listed[index]),
+                None => serde_json::Value::Null,
+            })
+            .collect())
+    }
+
+    fn every(subjects: usize) -> Vec<f64> {
+        (0..subjects).map(|at| at as f64).collect()
+    }
+
+    #[test]
+    fn reads_each_form() {
+        use serde_json::{Value, json};
+        let read = |members, subjects| read_of(members, subjects as f64, &every(subjects)).unwrap();
+        assert_eq!(
+            read(json!({ "at": [0, 2, 1], "entries": ["a", "b", "c"] }), 4),
+            json!(["a", null, "b", "c"]).as_array().unwrap().clone()
+        );
+        assert_eq!(
+            read(json!({ "entries": ["a", "b", "c"] }), 3),
+            json!(["a", "b", "c"]).as_array().unwrap().clone()
+        );
+        let per_subject: Vec<Value> = (0..12)
+            .map(|at| {
+                if at % 3 == 2 {
+                    Value::Null
+                } else {
+                    json!(at % 2 == 0)
+                }
+            })
+            .collect();
+        assert_eq!(
+            read(
+                json!({ "values": [false, true], "column": "102012102012" }),
+                12
+            ),
+            per_subject
+        );
+        let per_run: Vec<Value> = (0..100)
+            .map(|at| match at {
+                0..40 => json!("x"),
+                40..70 => Value::Null,
+                _ => json!("y"),
+            })
+            .collect();
+        assert_eq!(
+            read(
+                json!({ "values": ["x", "y"], "column": "021", "lengths": [40, 30, 30] }),
+                100
+            ),
+            per_run
+        );
+        let stated: Vec<Value> = (0..100)
+            .map(|at| {
+                if at % 10 == 0 {
+                    json!(at % 20 == 0)
+                } else {
+                    Value::Null
+                }
+            })
+            .collect();
+        assert_eq!(
+            read(
+                json!({ "values": [false, true], "at": [0, 10, 10, 10, 10, 10, 10, 10, 10, 10], "column": "1010101010" }),
+                100
+            ),
+            stated
+        );
+        let digits = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".as_bytes();
+        let wide: Vec<Value> = (0..100).map(|at| json!(format!("{at:03}"))).collect();
+        let column: String = (0..100)
+            .flat_map(|at| [digits[at / 62] as char, digits[at % 62] as char])
+            .collect();
+        assert_eq!(read(json!({ "values": wide, "column": column }), 100), wide);
+    }
+
+    #[test]
+    fn reads_counts_past_32_bits() {
+        use serde_json::json;
+        let run = 2f64.powi(31);
+        assert_eq!(
+            read_of(
+                json!({ "values": [1, 2], "column": "01", "lengths": [run - 1.0, 1] }),
+                run,
+                &[0.0, run - 1.0]
+            )
+            .unwrap(),
+            [json!(1), json!(2)]
+        );
+        let far = 2f64.powi(32);
+        assert_eq!(
+            read_of(
+                json!({ "at": [far], "entries": ["far"] }),
+                2.0 * far,
+                &[0.0, far]
+            )
+            .unwrap(),
+            [json!(null), json!("far")]
+        );
+    }
+
+    #[test]
+    fn refuses_a_form_that_does_not_fit_its_subjects() {
+        use serde_json::json;
+        let big = 2f64.powi(31);
+        for (members, subjects) in [
+            (json!({ "values": [true], "column": "01" }), 3.0),
+            (json!({ "values": [true], "column": "02" }), 2.0),
+            (
+                json!({ "values": [true], "column": "01", "lengths": [1, 1] }),
+                3.0,
+            ),
+            (
+                json!({ "values": [true], "column": "00", "lengths": [1, 1] }),
+                2.0,
+            ),
+            (json!({ "at": [0, 0], "entries": [true, true] }), 3.0),
+            (json!({ "at": [3], "entries": [true] }), 3.0),
+            (json!({ "at": [0], "values": [true], "column": "1" }), 3.0),
+            (json!({ "at": [0], "entries": [true], "column": "0" }), 3.0),
+            (json!({ "at": [0], "entries": [true], "lengths": [1] }), 3.0),
+            (json!({ "entries": [true, true] }), 3.0),
+            (json!({ "entries": [] }), 0.0),
+            (json!({ "entries": [true, true, true, true] }), 3.0),
+            (
+                json!({ "entries": [true, true, true], "column": "000" }),
+                3.0,
+            ),
+            (json!({ "values": [1], "column": "0" }), 2f64.powi(40)),
+            (
+                json!({ "values": [1], "column": "0", "lengths": [2f64.powi(32)] }),
+                big,
+            ),
+            (json!({ "at": [0, big], "entries": [1, 1] }), big),
+            (json!({ "at": [0] }), 1.0),
+        ] {
+            let Err(refusal) = read_of(members.clone(), subjects, &[0.0]) else {
+                panic!("{members} was read over {subjects} subjects");
+            };
+            assert!(
+                matches!(&refusal, crate::overlay::error::Refusal::Overlay(error) if error.message().starts_with("O2: ")),
+                "{members}"
+            );
+        }
+    }
 }

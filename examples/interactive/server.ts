@@ -589,7 +589,7 @@ export async function explorer({ document, source, ran = () => undefined }: Expl
   const doc: unknown = JSON.parse(new TextDecoder().decode(document))
   const index = await indexDocument(document, doc)
   const development = index.declares.has(DEVELOPMENT)
-  const overlays = development ? await MicroSBOMOverlays.load(doc, (id: string) => id, REGISTRY) : undefined
+  const overlays = development ? await MicroSBOMOverlays.load(document, (id: string) => id, REGISTRY) : undefined
   const loadMs = performance.now() - loadStarted
   const engineStarted = performance.now()
   const explorer = new Explorer(new GraphQueryEngine(MICRO_SBOM_SPEC, document, overlays ? { overlays } : {}), development, ran)

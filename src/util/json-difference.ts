@@ -42,6 +42,6 @@ function isContainer(value: unknown): boolean {
 }
 
 // RFC 6901, section 3.
-export function pointerToken(name: string): string {
+function pointerToken(name: string): string {
   return name.replaceAll('~', '~0').replaceAll('/', '~1')
 }

@@ -4,11 +4,12 @@ import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import { MICRO_SBOM_BUILT_INS } from '../../src/format/micro-sbom-built-ins.js'
 import { graphLayout } from '../../src/graph/graph-layout.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
-import { GraphOverlayOwners, graphDeclarationOf, graphKeyedRecord } from '../../src/overlay/overlay-declarations.js'
-import { GraphOverlayError, MicroSBOMOverlays, graphItemSpots, graphOverlayRecords } from '../../src/overlay/overlay.js'
-import { graphScopedSpec, graphSubjectValueType, isGraphSharedSpec } from '../../src/overlay/overlay-registry.js'
-import { GraphBudgetError } from '../../src/graph/graph-errors.js'
-import { identity, rejection } from './test-utils.js'
+import { graphKeyedRecord, readGraphDeclarations } from '../../src/overlay/overlay-declarations.js'
+import { GraphOverlayError, MicroSBOMOverlays } from '../../src/overlay/overlay.js'
+import { graphDocumentOverlays } from '../../src/overlay/document-overlays.js'
+import { graphScopedSpec, graphSubjectValueType } from '../../src/overlay/overlay-registry.js'
+import { GraphBudgetError, GraphRecordError } from '../../src/graph/graph-errors.js'
+import { identity, rejection, subjectPositions } from './test-utils.js'
 import { canonicalJson, compareCodeUnits } from '../../src/util/canonical-json.js'
 import { GRAPH_MAX_DEPTH } from '../../src/util/i-json.js'
 import { compactDocument, documentLines, field } from './test-corpus.js'
@@ -32,9 +33,8 @@ import { graphCoreProblems } from '../../src/graph/graph-validate.js'
 import type { CorpusFrom, CorpusRegistryName } from './test-corpus.js'
 import type { GraphRecordBlock } from '../../src/graph/graph-spec.js'
 import type { ReferenceRecord } from './test-chunks-reference.js'
-import type { GraphDocumentOverlays, GraphDocumentType } from '../../src/overlay/document-overlays.js'
-import type { GraphDeclared, GraphOverlayOwner } from '../../src/overlay/overlay-declarations.js'
-import type { GraphOverlaySpec } from '../../src/overlay/overlay-registry.js'
+import type { GraphDocumentOverlays } from '../../src/overlay/document-overlays.js'
+import type { GraphDeclarationMembers, GraphDeclared } from '../../src/overlay/overlay-declarations.js'
 
 export type Generated = { readonly path: string; readonly text: string }
 
@@ -1176,7 +1176,7 @@ async function unreachedDelta(declared: boolean): Promise<Doc> {
   if (!declared) {
     return doc
   }
-  const overlays = await MicroSBOMOverlays.load(doc, identity, CORPUS_REGISTRIES['micro-sbom'])
+  const overlays = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, CORPUS_REGISTRIES['micro-sbom'])
   const numbering = await overlays.store.documentNumbering()
   overlays.set('declarations', [9, 8, 7, 5].map(position => numbering.node(position)), { file: 'app/build.file' })
   return JSON.parse(await exportedText(overlays, { encoding: 'micrograph' }))
@@ -1220,33 +1220,48 @@ type LoadAnswer =
 export async function corpusLoadAnswer(doc: unknown, registry: CorpusRegistryName): Promise<LoadAnswer> {
   let loaded: MicroSBOMOverlays<string, Record<string, unknown>>
   try {
-    loaded = await MicroSBOMOverlays.load(doc, identity, CORPUS_REGISTRIES[registry])
+    loaded = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, CORPUS_REGISTRIES[registry])
   } catch (error) {
     if (error instanceof GraphOverlayError || error instanceof GraphBudgetError || error instanceof MicroSBOMRecordError) {
       return { refused: error.message }
     }
     throw error
   }
-  const numbering = await loaded.store.documentNumbering()
+  const keys = macrographKeys(loaded.owners, loaded.keys, firstDeclaration(documentDeclarations(doc)))
+  const overlays = await Promise.all(
+    [...keys]
+      .sort(([, x], [, y]) => compareCodeUnits(x, y))
+      .map(async ([key, written]) => ({
+        key: written,
+        kind: loaded.overlaySpec(key).subject,
+        values: (await subjectPositions(loaded, key)).map(([path, positions]): [number[], string] => [positions, canonicalJson(loaded.valuesOf(key, path))]),
+      })),
+  )
+  return { overlays }
+}
+
+// A loaded document's declarations by their indices, those a reader skips (E3) left out.
+function documentDeclarations(doc: unknown): ReadonlyMap<number, GraphDeclared> {
   const layout = graphLayout(MICRO_SBOM_SPEC, doc)
   if ('rule' in layout) {
     throw new Error(`A loaded document breaks ${layout.rule}`)
   }
-  const { declarations } = graphOverlayRecords(layout, GraphOverlayOwners.of(CORPUS_REGISTRIES[registry], MICRO_SBOM_BUILT_INS))
-  const keys = macrographKeys(loaded.owners, loaded.keys, firstDeclaration(declarations))
-  const overlays = [...keys].sort(([, x], [, y]) => compareCodeUnits(x, y)).map(([key, written]) => {
-    const values: [number[], string][] = []
-    for (const path of loaded.subjects(key)) {
-      const positions: number[] = []
-      positions.length = path.length
-      if (!numbering.positionsOf(path, positions)) {
-        throw new Error(`Overlay ${key} has a subject the document does not number`)
+  const block = MICRO_SBOM_SPEC.declarations
+  const keys = new Set(block.keys.values())
+  const records = new Map<number, GraphDeclarationMembers>()
+  for (const [at, record] of layout.declarations.entries()) {
+    if (isObject(record)) {
+      const known: Record<string, unknown> = {}
+      for (const [name, key] of block.keys) {
+        if (key in record) {
+          known[name] = record[key]
+        }
       }
-      values.push([positions, canonicalJson(loaded.valuesOf(key, path))])
+      const unknown = Object.fromEntries(Object.entries(record).filter(([key]) => !keys.has(key)))
+      records.set(at, { known, unknown })
     }
-    return { key: written, kind: loaded.overlaySpec(key).subject, values }
-  })
-  return { overlays }
+  }
+  return readGraphDeclarations(records, MICRO_SBOM_SPEC.subjects, MICRO_SBOM_BUILT_INS).read
 }
 
 // A declaration's index in a document's declarations: the first of those equal to it.
@@ -1268,7 +1283,7 @@ function firstDeclaration(declarations: ReadonlyMap<number, GraphDeclared>): (de
 
 // The micrograph a document's loaded overlays write again, with the nodes they were loaded for.
 export async function corpusRewritten(doc: unknown, registry: CorpusRegistryName): Promise<string> {
-  return exportedText(await MicroSBOMOverlays.load(doc, identity, CORPUS_REGISTRIES[registry]), { encoding: 'micrograph' })
+  return exportedText(await MicroSBOMOverlays.load(JSON.stringify(doc), identity, CORPUS_REGISTRIES[registry]), { encoding: 'micrograph' })
 }
 
 // The text a rewrite writes, or its refusal for dropping what the reader does not know (E8).
@@ -1288,77 +1303,16 @@ export async function corpusRewrite(
 
 export type ListAnswer = GraphDocumentOverlays | { readonly refused: string }
 
-// The overlays a document has records of, from the owners the TypeScript reader keys its records by.
-export function corpusListAnswer(doc: unknown, registry: CorpusRegistryName): ListAnswer {
-  const layout = graphLayout(MICRO_SBOM_SPEC, doc)
-  if ('rule' in layout) {
-    return { refused: `${layout.rule}: ${layout.detail}` }
-  }
-  const owners = GraphOverlayOwners.of(CORPUS_REGISTRIES[registry], MICRO_SBOM_BUILT_INS)
-  let scoped: ReadonlyMap<string, unknown>
-  let declarations: ReadonlyMap<number, GraphDeclared>
+// The overlays a document has records of, as the engine lists them.
+export async function corpusListAnswer(doc: unknown, registry: CorpusRegistryName): Promise<ListAnswer> {
   try {
-    ;({ scoped, declarations } = graphOverlayRecords(layout, owners))
+    return await graphDocumentOverlays(MICRO_SBOM_SPEC, new TextEncoder().encode(JSON.stringify(doc)), CORPUS_REGISTRIES[registry], MICRO_SBOM_BUILT_INS)
   } catch (error) {
-    if (error instanceof GraphOverlayError) {
+    if (error instanceof GraphOverlayError || error instanceof GraphRecordError) {
       return { refused: error.message }
     }
     throw error
   }
-  const listed = new Map<string, { owner: GraphOverlayOwner; spec: GraphOverlaySpec<unknown> }>()
-  for (const key of scoped.keys()) {
-    const owner = owners.ownerOfSpot(key)
-    if (!owner) {
-      throw new Error(`No owner keys ${key}`)
-    }
-    const spots = graphItemSpots(owners, owner.key)
-    const ownSpec = owners.spec(key)
-    if (spots && !(ownSpec && !isGraphSharedSpec(ownSpec)) && !spots.has(key)) {
-      const error = new GraphOverlayError('O1', key, `names no spot of ${owner.key}`)
-      return { refused: owners.writtenError(error).message }
-    }
-    if (!isGraphSharedSpec(owner.spec)) {
-      listed.set(owner.key, { owner, spec: owner.spec })
-    }
-  }
-  const types: GraphDocumentType[] = []
-  const typeAt = new Map<string, number>()
-  const usesOf = (declared: GraphDeclared): number[] =>
-    declared.uses.map(use => {
-      const known = typeAt.get(use.digest)
-      if (known !== undefined) {
-        return known
-      }
-      const uses = usesOf(use)
-      typeAt.set(use.digest, types.length)
-      types.push({ name: use.name, shared: use.shared, value: use.value, uses })
-      return types.length - 1
-    })
-  const keys = macrographKeys(owners, [...listed.keys()], firstDeclaration(declarations))
-  const overlays = [...keys]
-    .sort(([, x], [, y]) => compareCodeUnits(x, y))
-    .map(([key, written]) => {
-      const { owner, spec } = listed.get(key) ?? {}
-      if (!owner || !spec) {
-        throw new Error(`No overlay ${key} is listed`)
-      }
-      const builtIn = MICRO_SBOM_BUILT_INS.get(owner.name)
-      const declared = owner.declared ?? (builtIn && graphDeclarationOf(owner.name, builtIn))
-      if (!declared) {
-        throw new Error(`Overlay ${owner.key} is neither declared nor built in`)
-      }
-      return {
-        key: written,
-        name: owner.name,
-        subject: spec.subject,
-        repeatable: spec.repeatable,
-        value: declared.value,
-        uses: usesOf(declared),
-        declared: owner.declared !== undefined,
-        registered: owner.registered,
-      }
-    })
-  return { overlays, types }
 }
 
 async function loadCases(
@@ -1373,12 +1327,12 @@ async function loadCases(
       throw new Error(`No micrograph ${micrograph} was generated`)
     }
     const doc: unknown = JSON.parse(compactDocument(file.text))
-    lines.push(JSON.stringify({ name, from: 'snapshot', registry, micrograph, expected: await corpusLoadAnswer(doc, registry), listed: corpusListAnswer(doc, registry) }))
+    lines.push(JSON.stringify({ name, from: 'snapshot', registry, micrograph, expected: await corpusLoadAnswer(doc, registry), listed: await corpusListAnswer(doc, registry) }))
   }
   for (const { name, registry = 'micro-sbom', document } of overlays) {
     const expected = await corpusLoadAnswer(document, registry)
     const rewritten = 'refused' in expected ? {} : await corpusRewrite(document, registry)
-    lines.push(JSON.stringify({ name, from: 'snapshot', registry, validate: name, expected, ...rewritten, listed: corpusListAnswer(document, registry) }))
+    lines.push(JSON.stringify({ name, from: 'snapshot', registry, validate: name, expected, ...rewritten, listed: await corpusListAnswer(document, registry) }))
   }
   return lines
 }

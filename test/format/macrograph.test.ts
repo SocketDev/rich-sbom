@@ -308,7 +308,7 @@ describe('microSBOMMacrograph', () => {
     expect((doc.o ?? []).filter(record => record.n === 'example.advisory')).toEqual([
       expect.objectContaining({ e: [{ id: 'EX-1' }, { id: 'EX-2' }], u: 2 }),
     ])
-    const loaded = await MicroSBOMOverlays.load(doc, identity, HOST)
+    const loaded = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, HOST)
     expect((await microSBOMMacrograph(loaded)).packages).toEqual([
       {
         package: { id: 'pkg:maven/x/a' },
@@ -330,7 +330,7 @@ describe('microSBOMMacrograph', () => {
     const overlays = new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS)
     overlays.set('environment', [producer, workspace], { runtime: '1' })
     const loaded = await MicroSBOMOverlays.load(
-      await overlays.document(),
+      JSON.stringify(await overlays.document()),
       identity,
       MICRO_SBOM_OVERLAYS,
     )
@@ -363,7 +363,7 @@ describe('the spec', () => {
       ([, text]) => text ?? '',
     )
     const overlays = await MicroSBOMOverlays.load(
-      JSON.parse(document ?? ''),
+      document ?? '',
       identity,
       MICRO_SBOM_OVERLAYS,
     )
@@ -391,7 +391,7 @@ describe('macrographText', () => {
     expect(text).toContain('{ "environment": { "alpha": "2", "zeta": "1" } }')
     expect(text).toContain('[{ "file": "app", "start": 1 }]')
     const loaded = await MicroSBOMOverlays.load(
-      await overlays.document(),
+      JSON.stringify(await overlays.document()),
       identity,
       overlays.registry,
     )

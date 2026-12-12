@@ -38,7 +38,7 @@ async function engine(
   unresolvedOverlays: readonly string[] = SOCKET_UNRESOLVED_OVERLAYS,
   fromStore = false,
 ): Promise<GraphQueryEngine> {
-  const overlays = await MicroSBOMOverlays.load(microSBOMOf(DOC), identity, REGISTRY)
+  const overlays = await MicroSBOMOverlays.load(JSON.stringify(microSBOMOf(DOC)), identity, REGISTRY)
   const numbering = await overlays.store.numbering()
   const node = (position: number) => numbering.nodeAt(position) ?? -1
   overlays.set('socket.unknown', [node(0)], true)
@@ -120,7 +120,7 @@ const UNREACHED: unknown[] = [
 
 describe('the caveat of a lowering', () => {
   async function unresolvedOf(query: Parameters<GraphQueryEngine['compile']>[0]): Promise<unknown> {
-    const overlays = await MicroSBOMOverlays.load(microSBOMOf(UNREACHED), identity, REGISTRY)
+    const overlays = await MicroSBOMOverlays.load(JSON.stringify(microSBOMOf(UNREACHED)), identity, REGISTRY)
     const numbering = await overlays.store.numbering()
     const node = (position: number) => numbering.nodeAt(position) ?? -1
     overlays.state('writtenAt', [9, 8, 7, 5].map(node), { file: 'a.lock' })

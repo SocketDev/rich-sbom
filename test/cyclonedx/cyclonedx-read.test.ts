@@ -330,7 +330,7 @@ describe('addCycloneDX', () => {
 
   it('leaves the store and overlays as they were when a loaded store refuses a cycle', async () => {
     const { overlays: first } = await read(CYCLONEDX_1_7)
-    const overlays = await MicroSBOMOverlays.load(await first.document(), (id: string) => id, REGISTRY)
+    const overlays = await MicroSBOMOverlays.load(JSON.stringify(await first.document()), (id: string) => id, REGISTRY)
     const before = JSON.stringify(await overlays.document())
     const size = overlays.store.size
     const cyclic = {

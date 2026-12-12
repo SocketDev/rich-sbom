@@ -54,7 +54,7 @@ export async function pedigree(text: string, report: ExtractReport): Promise<Ped
   const bytes = new TextEncoder().encode(text)
   const store = pedigreeStore()
   const numbering = await store.loadWritten(bytes)
-  const overlays = await GraphOverlays.read(store, JSON.parse(text), PEDIGREE_OVERLAYS, PEDIGREE_BUILT_INS)
+  const overlays = await GraphOverlays.read(store, bytes, PEDIGREE_OVERLAYS, PEDIGREE_BUILT_INS)
   const kind = PEDIGREE.kindIndex.get('person')
   if (kind === undefined) {
     throw new Error('The spec has no person kind')
