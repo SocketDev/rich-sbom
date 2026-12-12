@@ -473,12 +473,7 @@ export function overlayTypesSource(
     header(source),
     [
       importList(
-        [
-          'compileOverlaySet',
-          'graphOverlayCheck',
-          'graphOverlayType',
-          ...(set.shared.length ? ['graphSharedCheck', 'graphSharedType'] : []),
-        ],
+        ['compileOverlaySet', 'graphOverlayType', ...(set.shared.length ? ['graphSharedType'] : [])],
         moduleFrom(names.folder, 'graph', 'graph-spec'),
       ),
       `import { ${names.subjectKinds} } from '${names.subjectKindsFrom}'`,
@@ -510,21 +505,7 @@ export function overlayTypesSource(
     ...set.shared.map(name => `${key(name)}: ${prefix}${pascal(name)}`),
   ]
   parts.push(`export type ${values} = ${objectType(fields, '')}\n`)
-  parts.push(
-    `const SET = compileOverlaySet(json, ${names.subjectKinds})\n`,
-    set.overlays
-      .map(
-        overlay =>
-          `const ${checkName(overlay.name)} = graphOverlayCheck(SET, ${quoted(overlay.name)})\n`,
-      )
-      .join(''),
-    set.shared
-      .map(
-        name =>
-          `const ${checkName(name)} = graphSharedCheck(SET, ${quoted(name)})\n`,
-      )
-      .join(''),
-  )
+  parts.push(`const SET = compileOverlaySet(json, ${names.subjectKinds})\n`)
   const typed = [
     ...set.overlays.map(
       overlay =>
@@ -542,8 +523,6 @@ export function overlayTypesSource(
       `    repeatable: ${overlay.repeatable},`,
       `    written: ${overlay.written},`,
       `    value: graphOverlayType(SET, ${quoted(overlay.name)}),`,
-      `    isValue: (value: unknown): value is ${values}[${quoted(overlay.name)}] =>`,
-      `      ${checkName(overlay.name)}(value),`,
       '  },',
       '',
     ].join('\n'),
@@ -553,8 +532,6 @@ export function overlayTypesSource(
       `  ${key(name)}: {`,
       '    shared: true,',
       `    value: graphSharedType(SET, ${quoted(name)}),`,
-      `    isValue: (value: unknown): value is ${values}[${quoted(name)}] =>`,
-      `      ${checkName(name)}(value),`,
       '  },',
       '',
     ].join('\n'),
@@ -602,6 +579,3 @@ function spaced(source: string): string {
   return source.startsWith('\n') ? source : ` ${source}`
 }
 
-function checkName(name: string): string {
-  return `IS_${constant(name)}`
-}

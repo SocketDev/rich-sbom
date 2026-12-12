@@ -232,15 +232,32 @@ declare const registryBrand: unique symbol
 // An overlay registry compiled once for a spec: a handle with no members of its own.
 export type NativeRegistry = { readonly [registryBrand]: never }
 
-// Overlay values set on the subjects of one store's nodes. `set` refuses with `overlay:<rule>` as
-// `documentOverlaysOf` does, `text:` for value text that is no I-JSON, and `error:` for an unknown
-// overlay or a path whose nodes are not its subject's kinds. `document` refuses with `error:` while a value names a subject the
-// document has no path for; nothing removes a value. Both refuse once the store has rolled back
-// nodes a value names. Neither the values nor the store may change until `document` settles.
+// Overlay values set on the subjects of one store's nodes, each overlay by the number `overlay`
+// gives a registry's name, or `own` a host's key of another; `value` numbers a value's text once
+// for `setValue`, which sets it as `set` does. `set` and `copy` refuse with
+// `overlay:<rule>` as `documentOverlaysOf` does, `text:` for value text that is no I-JSON, and
+// `error:` for a path whose nodes are not its subject's kinds; `begin` opens an atomic batch that
+// `commit` keeps and `rollBack` drops whole. Values come back as JSON their declared type (§8)
+// accepted at `set`. `write` refuses with `error:` while a batch is open or a value names a subject
+// the document has no path for. Each refuses once the store has rolled back nodes a value names.
+// Neither the values nor the store may change until `write` settles.
 export type NativeHeld = {
-  set(key: string, path: Int32Array, value: string): void
-  // The store's micrograph text with the values set.
-  document(): Promise<string>
+  overlay(key: string): number | null
+  own(key: string, name: string, declarations: string | null, at: number | null): number
+  set(overlay: number, path: Int32Array, value: string): void
+  value(text: string): number
+  setValue(overlay: number, path: Int32Array, value: number): void
+  begin(): void
+  commit(): void
+  rollBack(): void
+  size(overlay: number): number
+  holds(overlay: number, path: Int32Array): boolean
+  values(overlay: number, path: Int32Array): unknown[] | null
+  under(overlay: number, prefix: Int32Array): { readonly nodes: Int32Array; readonly values: unknown[][] }
+  paths(overlay: number): Int32Array
+  texts(overlay: number, numbering: NativeNumbering): { readonly positions: Int32Array; readonly texts: string[] }
+  copy(from: NativeHeld, overlay: number, into: number, nodes: Int32Array): void
+  write(): Promise<NativeText>
 }
 
 export type NativeLoadOptions = {
@@ -278,6 +295,10 @@ export type NativeLoaded = {
   paths(overlay: number): Promise<Int32Array>
   overlayValues(overlay: number, numbering: NativeNumbering): Promise<NativeOverlayValues>
 }
+
+// A micrograph's text in pieces of `size` UTF-16 code units, one fewer where a surrogate pair would
+// straddle the end; null past the end. Refuses with `error:` once the store drops nodes it wrote.
+export type NativeText = { next(size: number): Promise<string | null> }
 
 export type GraphQueryNative = {
   version(): string

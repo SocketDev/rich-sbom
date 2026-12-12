@@ -22,22 +22,19 @@ import type {
   MicroSBOMOverlayValues,
 } from '../../src/overlay/overlay-registry.js'
 
-const isString = (value: unknown): value is string => typeof value === 'string'
-const isNumber = (value: unknown): value is number => typeof value === 'number'
-
 const AS_TEXT = defineGraphOverlayRegistry<MicroSBOMOverlayValues & { 'example.x': string }>({
   ...MICRO_SBOM_OVERLAYS,
-  'example.x': { subject: 'package', repeatable: false, value: { type: 'string' }, isValue: isString },
+  'example.x': { subject: 'package', repeatable: false, value: { type: 'string' } },
 })
 
 const AS_NUMBER = defineGraphOverlayRegistry<MicroSBOMOverlayValues & { 'example.x': number }>({
   ...MICRO_SBOM_OVERLAYS,
-  'example.x': { subject: 'package', repeatable: false, value: { type: 'natural' }, isValue: isNumber },
+  'example.x': { subject: 'package', repeatable: false, value: { type: 'natural' } },
 })
 
 const ON_MEMBERS = defineGraphOverlayRegistry<MicroSBOMOverlayValues & { 'example.x': string }>({
   ...MICRO_SBOM_OVERLAYS,
-  'example.x': { subject: 'member', repeatable: false, value: { type: 'string' }, isValue: isString },
+  'example.x': { subject: 'member', repeatable: false, value: { type: 'string' } },
 })
 
 type Reactor = ReturnType<typeof reactor>
@@ -202,7 +199,7 @@ describe('Declared overlays', () => {
     }
     expect(() =>
       defineGraphOverlayRegistry({
-        'example#x': { subject: 'package', repeatable: false, value: { type: 'string' }, isValue: isString },
+        'example#x': { subject: 'package', repeatable: false, value: { type: 'string' } },
       }),
     ).toThrow(/#/)
   })

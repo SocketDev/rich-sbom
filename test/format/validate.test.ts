@@ -380,14 +380,11 @@ const FLAGGED: GraphOverlayRegistry<{ flag: Flag; locations: { file: string } }>
     subject: 'group',
     repeatable: false,
     value: { type: 'true' },
-    isValue: (value: unknown): value is Flag => value === true,
   },
   locations: {
     subject: 'member',
     repeatable: true,
     value: { type: 'object', properties: new Map([['file', { type: 'string' }]]), required: ['file'] },
-    isValue: (value: unknown): value is { file: string } =>
-      typeof value === 'object' && value !== null && 'file' in value,
   },
 }
 
@@ -498,27 +495,21 @@ type Advisory = { id: string }
 
 const SHARED: GraphOverlayRegistry<{
   'example.advisory': Advisory
-  'example.note': Advisory
+  'example.note': string
   'example.affects': Advisory
 }> = {
   'example.advisory': {
     shared: true,
     value: { type: 'json' },
-    isValue: (value: unknown): value is Advisory =>
-      typeof value === 'object' && value !== null && 'id' in value,
   },
   'example.note': {
     shared: true,
-    value: { type: 'json' },
-    isValue: (value: unknown): value is Advisory =>
-      typeof value === 'object' && value !== null && 'id' in value,
+    value: { type: 'string' },
   },
   'example.affects': {
     subject: 'package',
     repeatable: true,
     value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
-    isValue: (value: unknown): value is Advisory =>
-      typeof value === 'object' && value !== null && 'id' in value,
   },
 }
 
@@ -556,7 +547,7 @@ describe('validateMicroSBOM on shared types', () => {
   it("accepts the item spaces a store writes, and items of a shared type no value holds", async () => {
     const doc = await withShared()
     expect(await sharedRules(doc)).toEqual([])
-    const unheld = { [KEYS.name]: 'example.note', [KEYS.scope]: [], [KEYS.subjects]: 1, [KEYS.entries]: [{ id: 'EX-3' }] }
+    const unheld = { [KEYS.name]: 'example.note', [KEYS.scope]: [], [KEYS.subjects]: 1, [KEYS.entries]: ['EX-3'] }
     expect(await sharedRules(appended(doc, unheld))).toEqual([])
   })
 

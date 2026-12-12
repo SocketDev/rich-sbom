@@ -59,32 +59,6 @@ async function graphValuesInOrder(
   return listed
 }
 
-export type GraphColumnForm<Value = unknown> = {
-  values: Value[]
-  column: string
-  lengths?: number[]
-}
-
-export type GraphSparseForm<Value = unknown> =
-  | { at: number[]; entries: Value[] }
-  | { entries: Value[] }
-  | { at: number[]; values: Value[]; column: string }
-
-export type GraphOverlayForm<Value = unknown> =
-  | GraphColumnForm<Value>
-  | GraphSparseForm<Value>
-
-/** A form as written: each list a chunk root's position where it is long (§8). */
-export type GraphWrittenForm =
-  | {
-      values: unknown[] | number
-      column: string | number
-      lengths?: number[] | number
-    }
-  | { at: number[] | number; entries: unknown[] | number }
-  | { entries: unknown[] | number }
-  | { at: number[] | number; values: unknown[] | number; column: string | number }
-
 const DIGITS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
 const BASE = DIGITS.length
 const DIGIT_OF = (() => {
@@ -105,120 +79,6 @@ function widthOf(symbols: number): number {
 
 export function graphColumnWidth(values: number, sparse: boolean): number {
   return widthOf(sparse ? values : values + 1)
-}
-
-function decimalDigits(x: number): number {
-  return String(Math.floor(x)).length
-}
-
-async function symbolsOf(
-  indices: ArrayLike<number>,
-  symbols: number,
-): Promise<string> {
-  const width = widthOf(symbols)
-  const parts: string[] = []
-  for (let at = 0; at < indices.length; at++) {
-    if (shouldYieldEventLoop()) {
-      await yieldEventLoop()
-    }
-    let index = indices[at] ?? 0
-    let symbol = ''
-    for (let digit = 0; digit < width; digit++) {
-      symbol = DIGITS.charAt(index % BASE) + symbol
-      index = Math.floor(index / BASE)
-    }
-    parts.push(symbol)
-  }
-  return parts.join('')
-}
-
-export function layOutGraphOverlay(
-  texts: readonly (string | undefined)[],
-  valueOf: ReadonlyMap<string, unknown>,
-): Promise<GraphOverlayForm | undefined> {
-  return layOut(texts, text => valueOf.get(text))
-}
-
-/** As `layOutGraphOverlay`, each value given as its text. */
-export function layOutGraphOverlayTexts(
-  texts: readonly (string | undefined)[],
-): Promise<GraphOverlayForm<string> | undefined> {
-  return layOut(texts, text => text)
-}
-
-async function layOut<Value>(
-  texts: readonly (string | undefined)[],
-  valueOf: (text: string) => Value,
-): Promise<GraphOverlayForm<Value> | undefined> {
-  // Values are numbered as first listed, and sorted only where `values` is written.
-  const listed = new Map<string, number>()
-  const n = texts.length
-  const indices = new Int32Array(n)
-  const at: number[] = []
-  const stated: number[] = []
-  const runSymbols: number[] = []
-  const lengths: number[] = []
-  let last = -1
-  for (let position = 0; position < n; position++) {
-    if (shouldYieldEventLoop()) {
-      await yieldEventLoop()
-    }
-    const text = texts[position]
-    let index = -1
-    if (text !== undefined) {
-      index = listed.get(text) ?? listed.size
-      if (index === listed.size) {
-        listed.set(text, index)
-      }
-      at.push(last < 0 ? position : position - last)
-      stated.push(index)
-      last = position
-    }
-    indices[position] = index
-    const run = lengths.length - 1
-    if (runSymbols[run] === index) {
-      lengths[run] = (lengths[run] ?? 0) + 1
-    } else {
-      runSymbols.push(index)
-      lengths.push(1)
-    }
-  }
-  const s = stated.length
-  const k = listed.size
-  if (s === 0) {
-    return undefined
-  }
-  if (3 * k > s) {
-    const distinct = [...listed.keys()]
-    const entries = stated.map(index => valueOf(distinct[index] ?? ''))
-    return s === n ? { entries } : { at, entries }
-  }
-  const r = runSymbols.length
-  const columnWidth = widthOf(k + 1)
-  const sizes = [
-    n * columnWidth,
-    r * (columnWidth + decimalDigits(n / r) + 1),
-    s * (widthOf(k) + decimalDigits(n / s) + 1),
-  ]
-  const smallest = sizes.indexOf(Math.min(...sizes))
-  // The default order compares code units.
-  const sorted = [...listed.keys()].sort()
-  const rank = new Int32Array(k)
-  for (const [index, text] of sorted.entries()) {
-    const first = listed.get(text)
-    if (first !== undefined) {
-      rank[first] = index
-    }
-  }
-  const symbols = (of: ArrayLike<number>) => Int32Array.from(of, index => (index < 0 ? k : (rank[index] ?? k)))
-  const values = sorted.map(valueOf)
-  if (smallest === 0) {
-    return { values, column: await symbolsOf(symbols(indices), k + 1) }
-  }
-  if (smallest === 1) {
-    return { values, column: await symbolsOf(symbols(runSymbols), k + 1), lengths }
-  }
-  return { values, at, column: await symbolsOf(symbols(stated), k) }
 }
 
 async function readSymbols(
@@ -486,14 +346,10 @@ export async function readGraphOverlayForm(
 }
 
 export type MicroSBOMOverlayRule = GraphOverlayRule
-export type MicroSBOMColumnForm<Value = unknown> = GraphColumnForm<Value>
-export type MicroSBOMSparseForm<Value = unknown> = GraphSparseForm<Value>
-export type MicroSBOMOverlayForm<Value = unknown> = GraphOverlayForm<Value>
 export type MicroSBOMOverlayReading = GraphOverlayReading
 
 export {
   GraphOverlayError as MicroSBOMOverlayError,
-  layOutGraphOverlay as layOutMicroSBOMOverlay,
   readGraphOverlay as readMicroSBOMOverlay,
   readGraphOverlayForm as readMicroSBOMOverlayForm,
 }

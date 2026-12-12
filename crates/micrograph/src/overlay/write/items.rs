@@ -165,28 +165,46 @@ impl ItemWriter {
         }
     }
 
-    fn number_of(&self, id: &str, value: Id) -> Done<u64> {
-        self.space_at
-            .get(id)
-            .and_then(|&at| self.spaces[at].numbers.get(&value))
-            .copied()
-            .map_or_else(|| error(format!("{id} holds no such item")), Ok)
+    /// The space whose items values at `spot` of `type_` are written as, if
+    /// any, for `written`.
+    pub fn space_of(&self, spot: &str, type_: &Type) -> Option<usize> {
+        let at = type_.resolved();
+        let id = match &**at {
+            ValueType::Object { .. } | ValueType::Named { shared: true, .. } => {
+                held_space(spot, at).id
+            }
+            ValueType::List(_) | ValueType::Map(_) => element_space(spot, at).id,
+            _ => return None,
+        };
+        self.space_at.get(&id).copied()
     }
 
-    pub fn written(&self, pool: &mut Pool, spot: &str, type_: &Type, value: Id) -> Done<Written> {
+    /// A value at `spot` of `type_` as written, `space` as `space_of` gives it.
+    pub fn written(
+        &self,
+        pool: &mut Pool,
+        spot: &str,
+        space: Option<usize>,
+        type_: &Type,
+        value: Id,
+    ) -> Done<Written> {
         let at = type_.resolved();
+        let number_of = |value: Id| {
+            space
+                .and_then(|at| self.spaces[at].numbers.get(&value))
+                .copied()
+                .map_or_else(|| error(format!("{spot} holds no such item")), Ok)
+        };
         Ok(match &**at {
             ValueType::Object { .. } | ValueType::Named { shared: true, .. } => {
-                Written::Number(self.number_of(&held_space(spot, at).id, value)?)
+                Written::Number(number_of(value)?)
             }
-            ValueType::List(_) | ValueType::Map(_) => {
-                let space = element_space(spot, at);
-                let numbers = elements(pool, at, value)?
+            ValueType::List(_) | ValueType::Map(_) => Written::Numbers(
+                elements(pool, at, value)?
                     .into_iter()
-                    .map(|element| self.number_of(&space.id, element))
-                    .collect::<Done<Vec<u64>>>()?;
-                Written::Numbers(numbers)
-            }
+                    .map(number_of)
+                    .collect::<Done<Vec<u64>>>()?,
+            ),
             ValueType::Hex => match pool.view(value) {
                 View::Text(hex) => {
                     let base64 = hex_base64(hex);

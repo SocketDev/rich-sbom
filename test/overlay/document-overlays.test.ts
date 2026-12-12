@@ -9,15 +9,14 @@ import { graphDocumentOverlays, nativeOverlayRegistries } from '../../src/overla
 import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 
 import type { GraphValueType } from '../../src/graph/graph-spec.js'
+import type { NativeHeld } from '../../src/query/graph-query-native.js'
 import type { MicroSBOMNumbering } from '../../src/store/store.js'
 import type { GraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 
 const DOCUMENT = new TextEncoder().encode(compactDocument(readCorpus('documents/spec-example.json')))
 
-const accepted = (value: unknown): value is unknown => value !== undefined
-
 function registryOf(value: GraphValueType, repeatable: boolean): GraphOverlayRegistry<{ 'example.label': unknown }> {
-  return { 'example.label': { subject: 'package', repeatable, value, isValue: accepted } }
+  return { 'example.label': { subject: 'package', repeatable, value } }
 }
 
 describe('graphDocumentOverlays', () => {
@@ -59,6 +58,23 @@ describe('NativeHeld', () => {
     return { store, before, values, workspace: lastWorkspace(numbering) }
   }
 
+  const setIn = (values: NativeHeld, key: string, path: Int32Array, value: string) => {
+    const overlay = values.overlay(key)
+    if (overlay === null) {
+      throw new Error(`No overlay ${key}`)
+    }
+    values.set(overlay, path, value)
+  }
+
+  const documentOf = async (values: NativeHeld) => {
+    const text = await values.write()
+    let written = ''
+    for (let piece = await text.next(1 << 20); piece !== null; piece = await text.next(1 << 20)) {
+      written += piece
+    }
+    return written
+  }
+
   const lastWorkspace = (numbering: MicroSBOMNumbering) => {
     const last = (kind: string) => Math.max(...numbering.tableOf(MICRO_SBOM_SPEC.kindIndex.get(kind) ?? -1))
     return Int32Array.of(last('producer'), last('workspace'))
@@ -66,33 +82,33 @@ describe('NativeHeld', () => {
 
   it('writes the values set', async () => {
     const { values, workspace } = await held()
-    values.set('environment', workspace, '{"node":"24"}')
-    expect(await values.document()).toContain('{"e":[[0]],"n":"environment","s":[0],"u":1},{"e":["node"],"n":"environment//key","s":[],"u":1}')
+    setIn(values, 'environment', workspace, '{"node":"24"}')
+    expect(await documentOf(values)).toContain('{"e":[[0]],"n":"environment","s":[0],"u":1},{"e":["node"],"n":"environment//key","s":[],"u":1}')
   })
 
   it('refuses a second value of a single-valued overlay', async () => {
     const { values, workspace } = await held()
-    values.set('environment', workspace, '{"node":"24"}')
-    expect(() => values.set('environment', workspace, '{"node":"22"}')).toThrow('has two values for one workspace')
+    setIn(values, 'environment', workspace, '{"node":"24"}')
+    expect(() => setIn(values, 'environment', workspace, '{"node":"22"}')).toThrow('has two values for one workspace')
   })
 
   it('keeps values a roll-back leaves alone, set before and after it', async () => {
     const { store, values, workspace } = await held()
-    values.set('environment', workspace, '{"node":"24"}')
+    setIn(values, 'environment', workspace, '{"node":"24"}')
     const other: unknown = JSON.parse(readCorpus('documents/flagged-example.json'))
     const mark = store.native.mark()
     await store.addDocument(other)
     store.native.rollBack(mark)
     await store.addDocument(other)
-    values.set('environment', lastWorkspace(await store.documentNumbering()), '{"node":"22"}')
-    const entries = /\{"e":\[([^\]]*)\],"n":"environment\/\/value"/.exec(await values.document())?.[1]
+    setIn(values, 'environment', lastWorkspace(await store.documentNumbering()), '{"node":"22"}')
+    const entries = /\{"e":\[([^\]]*)\],"n":"environment\/\/value"/.exec(await documentOf(values))?.[1]
     expect(entries?.split(',')).toEqual(['"22"', '"24"'])
   })
 
   it('refuses once the store rolls back nodes a value names', async () => {
     const { store, before, values, workspace } = await held()
-    values.set('environment', workspace, '{"node":"24"}')
+    setIn(values, 'environment', workspace, '{"node":"24"}')
     store.native.rollBack(before)
-    await expect(values.document()).rejects.toThrow('The store rolled back nodes overlay values name')
+    await expect(documentOf(values)).rejects.toThrow('The store rolled back nodes overlay values name')
   })
 })

@@ -405,15 +405,10 @@ impl NativeStore {
     /// The node records a numbering of this store writes, block by block.
     #[napi]
     pub fn records(&self, numbering: &NativeNumbering) -> napi::Result<NativeRecords> {
-        if !self.is(&numbering.store) {
-            return Err(invalid(
-                "The numbering numbers another store's nodes".into(),
-            ));
-        }
         locked(&self.held).store.refuse_unknown().map_err(thrown)?;
         Ok(NativeRecords {
             held: self.held.clone(),
-            numbering: numbering.numbering.clone(),
+            numbering: numbering.of_store(&self.held)?.clone(),
             size: numbering.size,
             cuts: numbering.cuts,
             writer: Arc::new(RecordWriter::new(&self.spec)),

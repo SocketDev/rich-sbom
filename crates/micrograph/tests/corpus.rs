@@ -11,9 +11,9 @@ use serde_json::{Map, Value, json};
 use micrograph::encode::Handles;
 use micrograph::{
     Builder, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS, Limits, LoadOptions, Meter, Node,
-    OverlayValues, Overlays, ParamValue, Params, Problem, RUN_CHUNK_BYTES, Records, Refusal,
-    Registry, RunOptions, Spec, Store, Unknown, UnknownParts, ValidateOptions, ValueId, compile,
-    core_problems, document_overlays, load_overlays, validate, write_loaded,
+    OverlayValues, Overlays, ParamValue, Params, Pieces, Problem, RUN_CHUNK_BYTES, Records,
+    Refusal, Registry, RunOptions, Spec, Store, Unknown, UnknownParts, ValidateOptions, ValueId,
+    compile, core_problems, document_overlays, load_overlays, validate, write_loaded,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -533,10 +533,11 @@ fn rewritten_answer(
 ) -> Result<String, String> {
     let mut store = Store::new(spec.clone());
     store.load(document.as_bytes()).map_err(unexpected)?;
-    let mut written = store.document().map_err(|fail| match fail {
+    store.refuse_unknown().map_err(|fail| match fail {
         Fail::Record { message, .. } => message,
         other => unexpected(other),
     })?;
+    let numbering = store.numbering(store.size()).map_err(unexpected)?;
     let records = Records::parse(spec, document.as_bytes()).map_err(unexpected)?;
     let mut loaded = load_overlays(
         spec.clone(),
@@ -547,10 +548,8 @@ fn rewritten_answer(
         LoadOptions::default(),
     )
     .map_err(refusal)?;
-    write_loaded(&mut loaded)
-        .map_err(refusal)?
-        .append_to(spec, &mut written);
-    Ok(written)
+    let blocks = write_loaded(&mut loaded).map_err(refusal)?.blocks(spec);
+    Ok(Pieces::new(spec.clone(), numbering, blocks).text(store.records()))
 }
 
 #[test]

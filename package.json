@@ -98,10 +98,6 @@
       "types": "./dist/util/int-column.d.ts",
       "default": "./dist/util/int-column.js"
     },
-    "./int-list-index": {
-      "types": "./dist/util/int-list-index.d.ts",
-      "default": "./dist/util/int-list-index.js"
-    },
     "./json-difference": {
       "types": "./dist/util/json-difference.d.ts",
       "default": "./dist/util/json-difference.js"

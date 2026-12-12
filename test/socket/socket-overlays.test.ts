@@ -6,12 +6,14 @@ import {
 } from '../../src/overlay/overlay-registry.js'
 import { MicroSBOMOverlays, storeSubjectGraph } from '../../src/overlay/overlay.js'
 import { SOCKET_OVERLAYS } from '../../src/socket/socket-overlays.js'
+import { isGraphDeclaredValue } from '../../src/overlay/overlay-registry.js'
 import { forEachMicroSBOMSubject } from '../../src/overlay/subject-index.js'
 import { identity, newStore, reactor } from '../helpers/test-utils.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
 
 import type { MicroSBOMOverlayValues } from '../../src/overlay/overlay-registry.js'
 import type { SocketOverlayValues } from '../../src/socket/socket-overlays.js'
+import { encodedOverlays } from '../helpers/test-encoded.js'
 
 const REGISTRY = defineGraphOverlayRegistry<
   MicroSBOMOverlayValues & SocketOverlayValues
@@ -39,7 +41,7 @@ describe('SOCKET_OVERLAYS', () => {
     const doc = await overlays.document()
     expect(await validateMicroSBOM(JSON.stringify(doc), REGISTRY)).toEqual([])
     const read = await MicroSBOMOverlays.load(doc, identity, REGISTRY)
-    expect(await read.encode()).toEqual(await overlays.encode())
+    expect(await encodedOverlays(read)).toEqual(await encodedOverlays(overlays))
   })
 
   it('writes its overlays declared, as no built-ins', async () => {
@@ -55,10 +57,10 @@ describe('SOCKET_OVERLAYS', () => {
     const { overlays, uses } = await withUses()
     const [use = []] = uses
     for (const scope of ['compile', 'provided', 'runtime', 'test', 'system']) {
-      expect(SOCKET_OVERLAYS['maven.scope'].isValue(scope)).toBe(true)
+      expect(isGraphDeclaredValue(SOCKET_OVERLAYS['maven.scope'], scope)).toBe(true)
     }
     for (const value of ['import', 'Compile', '', 1, null]) {
-      expect(SOCKET_OVERLAYS['maven.scope'].isValue(value)).toBe(false)
+      expect(isGraphDeclaredValue(SOCKET_OVERLAYS['maven.scope'], value)).toBe(false)
       expect(() => overlays.state('maven.scope', use, value)).toThrow(/refuses/)
     }
     const flags: (keyof SocketOverlayValues)[] = [
@@ -83,7 +85,7 @@ describe('SOCKET_OVERLAYS', () => {
     const doc = await overlays.document()
     expect(await validateMicroSBOM(JSON.stringify(doc), REGISTRY)).toEqual([])
     const read = await MicroSBOMOverlays.load(doc, identity, REGISTRY)
-    expect(await read.encode()).toEqual(await overlays.encode())
+    expect(await encodedOverlays(read)).toEqual(await encodedOverlays(overlays))
   })
 
   it('takes one value per use: an equal one again, never another', async () => {

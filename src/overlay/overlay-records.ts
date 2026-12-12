@@ -1,6 +1,6 @@
 import { hash } from 'node:crypto'
 
-import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
+import { canonicalJson } from '../util/canonical-json.js'
 import { isPosition } from '../format/document.js'
 import { GraphOverlayError } from './overlay-forms.js'
 import { GraphBudgetError } from '../graph/graph-errors.js'
@@ -19,22 +19,7 @@ const BOUNDARY = (2 ** 32 * CHUNK_AVERAGE) / CHUNK_MAX
 const INLINE_BYTES = 1024
 const LEAF_BYTES = 16384
 
-// A position's digest as a JSON string.
-const DIGEST_TEXT_BYTES = 66
-
 const symbolBytes = (width: number): number => width + 2
-
-// An element's text as its digest counts it (§8 Chunks): a reference's is its digest's.
-type Measured = { readonly text: string; readonly size: number; readonly ref: GraphRecordRef | undefined }
-
-// `text`, if given, is `item`'s canonical JSON, used where `item` holds no reference.
-function measured(item: unknown, text: string | undefined): Measured {
-  if (item instanceof GraphRecordRef) {
-    return { text: JSON.stringify(item.digest.toString('hex')), size: DIGEST_TEXT_BYTES, ref: item }
-  }
-  const known = text !== undefined && !holdsRefs(item) ? text : refText(item)
-  return { text: known, size: Buffer.byteLength(known), ref: undefined }
-}
 
 // An element of `size` bytes ends a leaf with odds size / 4096.
 function leafCuts(ref: GraphRecordRef | undefined, text: string, size: number): boolean {
@@ -48,48 +33,6 @@ function leafEnds(cuts: boolean, total: number): boolean {
 
 function inPlaceSized(count: number, bytes: () => number): boolean {
   return count <= GRAPH_CHUNK_INLINE || bytes() <= INLINE_BYTES
-}
-
-// The first elements' measures, through the one past 1024 bytes; none if the list stays in place.
-function heldUntilChunked(
-  items: readonly unknown[],
-  texts: readonly string[] | undefined,
-): Measured[] | undefined {
-  if (items.length <= GRAPH_CHUNK_INLINE) {
-    return undefined
-  }
-  const held: Measured[] = []
-  let total = 0
-  for (const [at, item] of items.entries()) {
-    const each = measured(item, texts?.[at])
-    held.push(each)
-    total += each.size
-    if (total > INLINE_BYTES) {
-      return held
-    }
-  }
-  return undefined
-}
-
-// Each leaf's end, the index after its last element; `held` gains every element's measure.
-function leafBoundaries(
-  items: readonly unknown[],
-  texts: readonly string[] | undefined,
-  held: Measured[],
-): number[] {
-  const boundaries: number[] = []
-  let total = 0
-  for (const [at, item] of items.entries()) {
-    const each = held[at] ?? measured(item, texts?.[at])
-    held[at] = each
-    const { text, size, ref } = each
-    total += size
-    if (at === items.length - 1 || leafEnds(leafCuts(ref, text, size), total)) {
-      boundaries.push(at + 1)
-      total = 0
-    }
-  }
-  return boundaries
 }
 
 export const GRAPH_ITEM_FLOOR = 10_000_000
@@ -107,9 +50,8 @@ export function graphItemBudget(doc: unknown): number {
 
 const sha256 = (text: string): Buffer => hash('sha256', text, 'buffer')
 
-/** A chunk record, as a writer builds it or a reader finds it. */
-export class GraphRecordRef {
-  position = -1
+/** A chunk record as a reader finds it. */
+class GraphRecordRef {
   #text: string | undefined
   #digest: Buffer | undefined
 
@@ -201,73 +143,12 @@ function refText(value: unknown): string {
   return canonicalJson(mapRefs(value, ref => ref.digest.toString('hex')))
 }
 
-export function graphRecordPosition(ref: GraphRecordRef): number {
-  if (ref.position < 0) {
-    throw new Error(`A reference to ${ref.name}, which has no position`)
-  }
-  return ref.position
-}
-
-export function graphWrittenJson(value: unknown): unknown {
-  return mapRefs(value, graphRecordPosition)
-}
-
-export function graphWrittenText(written: unknown, text: string): string {
-  return holdsRefs(written) ? canonicalJson(graphWrittenJson(written)) : text
-}
-
 // Member names are escaped as in JSON Pointer (RFC 6901, section 3).
 export function graphChunkSpot(owner: string, path: readonly string[]): string {
   return [
     owner,
     ...path.map(pointerToken),
   ].join('/')
-}
-
-type Chunker = (name: string, value: unknown, text?: string) => GraphRecordRef
-
-function chunkTree(
-  spot: string,
-  items: readonly unknown[],
-  texts: readonly string[] | undefined,
-  held: Measured[],
-  make: Chunker,
-  pack: (chunk: unknown[]) => unknown,
-  // A leaf's text from its elements' texts, where `pack` keeps them apart.
-  packText?: (texts: string[]) => string,
-): GraphRecordRef {
-  let start = 0
-  const bottom = leafBoundaries(items, texts, held).map(end => {
-    const texts = packText && held.slice(start, end).map(({ text }) => text)
-    const leaf = make(`${spot}/chunk`, pack(items.slice(start, end)), texts && packText?.(texts))
-    start = end
-    return leaf
-  })
-  return indexTree(spot, bottom, make)
-}
-
-function indexTree(spot: string, bottom: readonly GraphRecordRef[], make: Chunker): GraphRecordRef {
-  const name = `${spot}/chunks`
-  let level = bottom
-  for (;;) {
-    const [root] = level
-    if (!root) {
-      throw new Error(`${spot} has no chunk`)
-    }
-    if (level.length === 1) {
-      return root
-    }
-    const refs: GraphRecordRef[] = []
-    let chunk: unknown[] = []
-    for (const [at, ref] of level.entries()) {
-      chunk.push(ref)
-      if (chunk.length === CHUNK_MAX || at === level.length - 1 || cuts(ref.digest)) {
-        refs.push(make(name, asList(chunk)))
-        chunk = []
-      }
-    }
-    level = refs
-  }
 }
 
 const asList = (chunk: unknown[]): unknown => writtenContainer(chunk)
@@ -291,93 +172,6 @@ const symbolCount =
 
 function newRecord(name: string, value: unknown, text?: string): GraphRecordRef {
   return new GraphRecordRef(name, value, levelOf(value), text)
-}
-
-/** The chunks a writer adds, each once. */
-export class GraphRecordPool {
-  private readonly records = new Map<string, GraphRecordRef>()
-  private readonly make: Chunker = (name, value, text) => this.record(name, value, text)
-
-  /** `text`, if given, is `value`'s as `GraphRecordRef` gives it. */
-  record(name: string, value: unknown, text?: string): GraphRecordRef {
-    const made = newRecord(
-      name,
-      typeof value === 'object' && value !== null
-        ? writtenContainer(value)
-        : value,
-      text,
-    )
-    const key = `${name}\n${made.digest.toString('hex')}`
-    const found = this.records.get(key)
-    if (found) {
-      return found
-    }
-    this.records.set(key, made)
-    return made
-  }
-
-  /** `texts`, if given, are the canonical JSON of `items` that hold no reference. */
-  list<T>(spot: string, items: readonly T[], texts?: readonly string[]): readonly T[] | GraphRecordRef {
-    const held = heldUntilChunked(items, texts)
-    return held ? chunkTree(spot, items, texts, held, this.make, asList, listText) : items
-  }
-
-  column(spot: string, column: string, width: number): string | GraphRecordRef {
-    const count = column.length / width
-    return inPlaceSized(count, () => count * symbolBytes(width))
-      ? column
-      : chunkTree(spot, symbolsOf(column, width), undefined, [], this.make, asSymbols)
-  }
-
-  /** `value` as written (§8 Items): a list of item numbers in chunks where long. */
-  value(owner: string, value: unknown, type: GraphValueType): unknown {
-    if (type.type !== 'list' || !Array.isArray(value)) {
-      return value
-    }
-    const items: unknown[] = value
-    return this.list(graphChunkSpot(owner, ['value']), items)
-  }
-
-  /**
-   * Gives each record its index in the chunk block: by level, then
-   * declaration, none first, then name, then canonical JSON as written (§6),
-   * so each refers only to earlier ones. `writtenAs` gives a record's name and
-   * declaration for the name it is pooled by.
-   */
-  place(
-    writtenAs: (name: string) => { readonly name: string; readonly declaration: number | undefined } = name => ({
-      name,
-      declaration: undefined,
-    }),
-  ): { name: string; declaration: number | undefined; text: string; ref: GraphRecordRef }[] {
-    const byLevel: GraphRecordRef[][] = []
-    for (const ref of this.records.values()) {
-      const refs = byLevel[ref.level] ?? []
-      byLevel[ref.level] = refs
-      refs.push(ref)
-    }
-    const placed: { name: string; declaration: number | undefined; text: string; ref: GraphRecordRef }[] = []
-    for (const refs of byLevel) {
-      const written = (refs ?? []).map(ref => ({
-        ref,
-        ...writtenAs(ref.name),
-        text: holdsRefs(ref.value)
-          ? canonicalJson(graphWrittenJson(ref.value))
-          : ref.text,
-      }))
-      written.sort(
-        (x, y) =>
-          (x.declaration ?? -1) - (y.declaration ?? -1) ||
-          compareCodeUnits(x.name, y.name) ||
-          compareCodeUnits(x.text, y.text),
-      )
-      for (const { ref, name, declaration, text } of written) {
-        ref.position = placed.length
-        placed.push({ name, declaration, text, ref })
-      }
-    }
-    return placed
-  }
 }
 
 export type GraphUnscoped = ReadonlyMap<

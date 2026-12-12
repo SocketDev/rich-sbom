@@ -19,9 +19,8 @@ pub struct Owner {
     pub registered: bool,
 }
 
-/// `GraphOverlayOwners`: the registry's overlays and shared types by their
-/// names, and every other a document gives, declared or built in, by a key no
-/// registry name has.
+/// The registry's overlays and shared types by their names, and every other
+/// a document gives, declared or built in, by a key no registry name has.
 pub struct Owners {
     pub built_ins: Arc<Registry>,
     owners: Vec<Owner>,
@@ -126,6 +125,11 @@ impl Owners {
         self.by_key.get(key).map(|&at| &self.owners[at])
     }
 
+    /// The index in `all` of the owner `key` names.
+    pub fn index(&self, key: &str) -> Option<usize> {
+        self.by_key.get(key).copied()
+    }
+
     pub fn spec(&self, key: &str) -> Option<&Declaration> {
         self.owner(key).map(|owner| &owner.spec)
     }
@@ -140,7 +144,7 @@ impl Owners {
         Some(&self.owners[at])
     }
 
-    fn built_in_at(&mut self, name: &str) -> Option<usize> {
+    pub fn built_in_at(&mut self, name: &str) -> Option<usize> {
         if let Some(&at) = self.by_built_in.get(name) {
             return Some(at);
         }
@@ -186,7 +190,7 @@ impl Owners {
         &self.owners[at]
     }
 
-    fn declared_at(&mut self, declaration: &Arc<Declared>) -> usize {
+    pub fn declared_at(&mut self, declaration: &Arc<Declared>) -> usize {
         if let Some(&at) = self.by_digest.get(&declaration.digest) {
             return at;
         }

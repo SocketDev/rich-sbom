@@ -78,25 +78,31 @@ impl Writer<'_> {
         (name, declaration)
     }
 
-    fn element(&mut self, name: &str, type_: &Type, value: Id) -> Done<Element> {
-        Ok(match self.items.written(self.pool, name, type_, value)? {
-            Written::Value(id) => Element::Value(id),
-            Written::Number(number) => Element::Value(self.pool.number(number as f64)?),
-            Written::Numbers(numbers) => {
-                let ids = numbers
-                    .into_iter()
-                    .map(|number| self.pool.number(number as f64))
-                    .collect::<Done<Vec<Id>>>()?;
-                let elements = ids.iter().copied().map(Element::Value).collect();
-                match self
-                    .chunks
-                    .list(self.pool, &chunk_spot(name, "value"), elements)
-                {
-                    Chunked::InPlace(_) => Element::Value(self.pool.array(&ids)?),
-                    Chunked::Root(root) => Element::Root(root),
+    fn element(
+        &mut self,
+        name: &str,
+        lists: &str,
+        space: Option<usize>,
+        type_: &Type,
+        value: Id,
+    ) -> Done<Element> {
+        Ok(
+            match self.items.written(self.pool, name, space, type_, value)? {
+                Written::Value(id) => Element::Value(id),
+                Written::Number(number) => Element::Number(number),
+                Written::Numbers(numbers) => {
+                    let ids = numbers
+                        .into_iter()
+                        .map(|number| self.pool.number(number as f64))
+                        .collect::<Done<Vec<Id>>>()?;
+                    let elements = ids.iter().copied().map(Element::Value).collect();
+                    match self.chunks.list(self.pool, lists, elements) {
+                        Chunked::InPlace(_) => Element::Value(self.pool.array(&ids)?),
+                        Chunked::Root(root) => Element::Root(root),
+                    }
                 }
-            }
-        })
+            },
+        )
     }
 
     fn values(
@@ -106,9 +112,11 @@ impl Writer<'_> {
         type_: &Type,
         values: Vec<Id>,
     ) -> Done<Member> {
+        let space = self.items.space_of(name, type_);
+        let lists = chunk_spot(name, "value");
         let elements = values
             .into_iter()
-            .map(|value| self.element(name, type_, value))
+            .map(|value| self.element(name, &lists, space, type_, value))
             .collect::<Done<Vec<_>>>()?;
         Ok(Member::List(self.chunks.list(
             self.pool,
@@ -118,10 +126,7 @@ impl Writer<'_> {
     }
 
     fn positions(&mut self, name: &str, member: &'static str, positions: Vec<u64>) -> Done<Member> {
-        let elements = positions
-            .into_iter()
-            .map(|position| Ok(Element::Value(self.pool.number(position as f64)?)))
-            .collect::<Done<Vec<_>>>()?;
+        let elements = positions.into_iter().map(Element::Number).collect();
         Ok(Member::List(self.chunks.list(
             self.pool,
             &chunk_spot(name, member),
@@ -231,12 +236,16 @@ pub fn write_overlays(
     spec: &Spec,
     owners: &Owners,
     pool: &mut Pool,
-    mut held: Vec<(String, Vec<Id>)>,
+    held: &[(String, Vec<Id>)],
+    texts: Texts,
     walk: impl FnOnce(&mut Lay) -> Read<()>,
 ) -> Read<WrittenOverlays> {
-    held.retain(|(_, values)| !values.is_empty());
     let mut types: HashMap<String, Type> = HashMap::default();
     let mut declared = Vec::new();
+    let held: Vec<&(String, Vec<Id>)> = held
+        .iter()
+        .filter(|(_, values)| !values.is_empty())
+        .collect();
     for (key, _) in &held {
         let Some(owner) = owners.owner(key) else {
             return Ok(error(format!("No overlay {key}"))?);
@@ -249,18 +258,19 @@ pub fn write_overlays(
         owners,
         placed,
         pool,
-        texts: Texts::default(),
+        texts,
         items: ItemWriter::default(),
         chunks: ChunkPool::default(),
         scoped: Vec::new(),
     };
-    for (key, mut values) in held {
-        let type_ = &types[&key];
+    for (key, values) in held {
+        let type_ = &types[key];
         if written_apart(type_) {
+            let mut values = values.clone();
             values.sort_unstable();
             values.dedup();
             for value in values {
-                writer.items.collect(writer.pool, &key, type_, value)?;
+                writer.items.collect(writer.pool, key, type_, value)?;
             }
         }
     }
@@ -318,28 +328,12 @@ pub fn write_overlays(
 }
 
 impl WrittenOverlays {
-    pub fn append_to(&self, spec: &Spec, document: &mut String) {
-        let end = document.pop();
-        debug_assert_eq!(end, Some('}'), "a micrograph ends its object");
-        for (block, records) in [
-            (&spec.declarations, &self.declarations),
-            (&spec.chunks, &self.chunks),
-            (&spec.overlays, &self.overlays),
-        ] {
-            if records.is_empty() {
-                continue;
-            }
-            document.push(',');
-            document.push_str(&json_string(&block.key));
-            document.push_str(":[");
-            for (at, record) in records.iter().enumerate() {
-                if at > 0 {
-                    document.push(',');
-                }
-                document.push_str(record);
-            }
-            document.push(']');
-        }
-        document.push('}');
+    /// The declaration, chunk and overlay blocks, by their keys.
+    pub fn blocks(self, spec: &Spec) -> Vec<(String, Vec<String>)> {
+        vec![
+            (spec.declarations.key.clone(), self.declarations),
+            (spec.chunks.key.clone(), self.chunks),
+            (spec.overlays.key.clone(), self.overlays),
+        ]
     }
 }

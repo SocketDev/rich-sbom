@@ -17,7 +17,14 @@ impl Texts {
 
     pub fn sort(&mut self, pool: &Pool, ids: &mut [Id]) {
         self.know(pool, ids.iter().copied());
-        ids.sort_by(|x, y| self.order(x, y));
+        let mut keyed: Vec<(&str, Id)> = ids
+            .iter()
+            .map(|id| (self.texts[id].as_str(), *id))
+            .collect();
+        keyed.sort_by(|(x, _), (y, _)| compare_code_units(x, y));
+        for (slot, (_, id)) in ids.iter_mut().zip(keyed) {
+            *slot = id;
+        }
     }
 
     pub fn know(&mut self, pool: &Pool, ids: impl Iterator<Item = Id>) {

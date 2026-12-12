@@ -8,10 +8,12 @@ use crate::overlay::json::{Id, Pool, json_string};
 use crate::util::js::compare_code_units;
 use crate::util::seeded::HashMap;
 
-/// An element of a list as written: a value, or the index of a chunk root.
+/// An element of a list as written: a value, a number such as a position or
+/// an item's, or the index of a chunk root.
 #[derive(Clone, Copy)]
 pub enum Element {
     Value(Id),
+    Number(u64),
     Root(usize),
 }
 
@@ -67,7 +69,7 @@ impl ChunkPool {
                 .iter()
                 .filter_map(|element| match element {
                     Element::Root(at) => Some(self.chunks[*at].level + 1),
-                    Element::Value(_) => None,
+                    Element::Value(_) | Element::Number(_) => None,
                 })
                 .max()
                 .unwrap_or(0),
@@ -88,6 +90,10 @@ impl ChunkPool {
         match element {
             Element::Value(id) => Measured {
                 text: pool.canonical(id),
+                digest: None,
+            },
+            Element::Number(number) => Measured {
+                text: number.to_string(),
                 digest: None,
             },
             Element::Root(at) => {
@@ -213,6 +219,9 @@ impl ChunkPool {
             }
             match element {
                 Element::Value(id) => pool.write(*id, &mut out),
+                Element::Number(number) => {
+                    write!(out, "{number}").expect("a String takes any text");
+                }
                 Element::Root(root) => {
                     write!(out, "{}", self.position(*root)).expect("a String takes any text");
                 }

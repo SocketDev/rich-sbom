@@ -10,20 +10,14 @@ export class GraphValueTexts {
   constructor(
     private readonly texts = new WeakMap<object, string>(),
     private readonly json: (value: unknown, known: KnownTexts) => string = canonicalJsonKnowing,
-    private readonly outer: KnownTexts = () => undefined,
   ) {}
 
   // Documents are found I-JSON before they are read.
   reading(): GraphValueTexts {
-    return new GraphValueTexts(this.texts, canonicalJsonOfIJson, this.outer)
+    return new GraphValueTexts(this.texts, canonicalJsonOfIJson)
   }
 
-  /** Texts kept only as long as the one returned, reading those kept here. */
-  local(): GraphValueTexts {
-    return new GraphValueTexts(new WeakMap(), this.json, this.known)
-  }
-
-  readonly known = (value: object): string | undefined => this.texts.get(value) ?? this.outer(value)
+  readonly known = (value: object): string | undefined => this.texts.get(value)
 
   readonly text = (value: unknown): string => {
     if (typeof value !== 'object' || value === null) {

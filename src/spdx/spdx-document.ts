@@ -1,7 +1,7 @@
 import { compareCodeUnits, isJsonObject, isJsonValue } from '../util/canonical-json.js'
 import { iJsonBreakNow } from '../util/i-json.js'
 import { GRAPH_MAX_VALUE_DEPTH, graphDeepValueError } from '../overlay/overlay-records.js'
-import { graphScopedSpec } from '../overlay/overlay-registry.js'
+import { graphScopedSpec, isGraphDeclaredValue } from '../overlay/overlay-registry.js'
 import { EVERY_LIST_UNORDERED, rankUnordered } from '../util/unordered-json.js'
 import { SPDX_OVERLAYS, SPDX_PACKAGE_MEMBERS, SPDX_PACKAGE_VALUE_MEMBERS, spdxPackageOverlay } from './spdx-overlays.js'
 
@@ -224,7 +224,7 @@ function checkMembers(input: JsonValue): asserts input is SPDXJsonObject {
         if (REQUIRED_PACKAGE_MEMBERS.has(member)) {
           malformed(`Package ${named} has no ${member}, which the SPDX 2.3 schema requires`)
         }
-      } else if (!SPDX_OVERLAYS[spdxPackageOverlay(member)].isValue(held)) {
+      } else if (!isGraphDeclaredValue(SPDX_OVERLAYS[spdxPackageOverlay(member)], held)) {
         malformed(`Package ${named}'s ${member} has a value the SPDX 2.3 schema refuses`)
       }
     }

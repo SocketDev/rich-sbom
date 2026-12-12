@@ -4,13 +4,13 @@ import { fileURLToPath } from 'node:url'
 
 import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import { MICRO_SBOM_SUBJECT_KINDS } from '../../src/format/micro-sbom.generated.js'
-import { compileOverlaySet, graphSharedType, graphValueCheck } from '../../src/graph/graph-spec.js'
+import { compileOverlaySet, graphSharedType } from '../../src/graph/graph-spec.js'
 import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 import { ATLAS, ATLAS_HOPS, ATLAS_REACH } from './test-atlas-docs.js'
 import { microSBOMSpecAcyclic, microSBOMSpecExtended, microSBOMSpecReadingDirect, microSBOMSpecWithout } from './test-domain.js'
 import { canonicalJson } from '../../src/util/canonical-json.js'
 
-import type { GraphSpec, GraphValueType } from '../../src/graph/graph-spec.js'
+import type { GraphSpec } from '../../src/graph/graph-spec.js'
 import type { GraphOverlayDeclaration, GraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 
 /** `MICROGRAPH_CORPUS` reads another corpus, such as a larger one the generator wrote. */
@@ -48,16 +48,12 @@ function overlaySetRegistry(file: string): GraphOverlayRegistry<Record<string, u
   const json: unknown = JSON.parse(readFileSync(join(CORPUS_REGISTRY_DIR, `${file}.json`), 'utf8'))
   const set = compileOverlaySet(json, MICRO_SBOM_SUBJECT_KINDS)
   const registry: Record<string, GraphOverlayDeclaration<unknown>> = { ...MICRO_SBOM_OVERLAYS }
-  const checked = (type: GraphValueType) => {
-    const check = graphValueCheck(type)
-    return (value: unknown): value is unknown => check(value)
-  }
   for (const name of set.shared) {
     const value = graphSharedType(set, name)
-    registry[name] = { shared: true, value, isValue: checked(value) }
+    registry[name] = { shared: true, value }
   }
   for (const { name, subject, repeatable, value, written } of set.overlays) {
-    registry[name] = { subject, repeatable, value, written, isValue: checked(value) }
+    registry[name] = { subject, repeatable, value, written }
   }
   return defineGraphOverlayRegistry(registry)
 }

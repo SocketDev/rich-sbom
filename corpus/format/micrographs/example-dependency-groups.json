@@ -23,7 +23,7 @@
     {"t":"example-tool","w":[0]}
   ],
   "e": [
-    {"n":"example.optional","s":"use","v":{"type":"json"}}
+    {"n":"example.optional","s":"use","v":{"type":"true"}}
   ],
   "o": [
     {"a":[1],"d":0,"e":[true],"n":"example.optional","s":[0,0,0,1],"u":2}

@@ -106,12 +106,6 @@ function elementSpace(spot: string, list: ListType | MapType): Space {
     : { id: graphSpotBelow(spot, ''), type: entryType(list), shared: false }
 }
 
-function entriesOf(map: object): { key: string; value: unknown }[] {
-  return Object.entries(map)
-    .sort(([x], [y]) => compareCodeUnits(x, y))
-    .map(([key, value]) => ({ key, value }))
-}
-
 const sortedMembers = new WeakMap<ObjectType, [string, GraphValueType][]>()
 
 function members(type: ObjectType): [string, GraphValueType][] {
@@ -125,234 +119,6 @@ function members(type: ObjectType): [string, GraphValueType][] {
 
 function memberOf(value: unknown, member: string): unknown {
   return isObject(value) && Object.hasOwn(value, member) ? value[member] : undefined
-}
-
-/** A load's item spaces, each item's value in item order, to write again as they were. */
-export type GraphLoadedItems = {
-  readonly spaces: readonly { readonly space: Space; readonly values: readonly unknown[] }[]
-  readonly chosen: ReadonlyMap<string, ItemChoices>
-  // Each map's entry items, which writers otherwise make anew.
-  readonly entries: WeakMap<object, readonly unknown[]>
-}
-
-/** The alternative of a union spot that holds each item's value, where known. */
-class ItemChoices {
-  private bytes = new Uint8Array(0)
-
-  set(item: number, alternative: number): void {
-    if (alternative >= 0xff) {
-      return
-    }
-    if (item >= this.bytes.length) {
-      const grown = new Uint8Array(Math.max(item + 1, this.bytes.length * 2))
-      grown.set(this.bytes)
-      this.bytes = grown
-    }
-    this.bytes[item] = alternative + 1
-  }
-
-  of(item: number): number | undefined {
-    const byte = this.bytes[item]
-    return byte ? byte - 1 : undefined
-  }
-}
-
-type WriterSpace = {
-  readonly space: Space
-  readonly collected: Map<string, unknown>
-  values: readonly unknown[]
-  byText: Map<string, number> | undefined
-  byValue: Map<unknown, number> | undefined
-}
-
-/** A writer's item spaces (§8 Items): each distinct value held there once, sorted by canonical JSON. */
-export class GraphItemWriter {
-  private readonly spaces = new Map<string, WriterSpace>()
-  // Each union spot's values, by the alternative that holds them.
-  private readonly chosen = new Map<string, Map<unknown, number>>()
-  // By item number, so only for seeded spaces.
-  private loadedChoices: ReadonlyMap<string, ItemChoices> = new Map()
-  private readonly entryLists = new WeakMap<object, readonly unknown[]>()
-  private loadedEntries: WeakMap<object, readonly unknown[]> = new WeakMap()
-
-  constructor(private readonly textOf: (value: unknown) => string) {}
-
-  /** Takes a load's spaces as they were, in place of collecting and numbering. */
-  seed({ spaces, chosen, entries }: GraphLoadedItems): void {
-    for (const { space, values } of spaces) {
-      this.spaces.set(space.id, {
-        space,
-        collected: new Map(),
-        values,
-        byText: undefined,
-        byValue: new Map(values.map((value, at) => [value, at])),
-      })
-    }
-    this.loadedChoices = chosen
-    this.loadedEntries = entries
-  }
-
-  collect(spot: string, type: GraphValueType, value: unknown): void {
-    const at = resolved(type)
-    switch (at.type) {
-      case 'union': {
-        const index = graphAlternativeOf(at, value)
-        const [name, alternative] = [...at.alternatives][index] ?? []
-        if (name === undefined || alternative === undefined) {
-          throw new Error(`${spot} holds a value no alternative accepts`)
-        }
-        let chosen = this.chosen.get(spot)
-        if (!chosen) {
-          chosen = new Map()
-          this.chosen.set(spot, chosen)
-        }
-        chosen.set(value, index)
-        this.collect(graphSpotBelow(spot, name), alternative, value)
-        return
-      }
-      case 'object':
-      case 'shared':
-        this.item(heldSpace(spot, at), value)
-        return
-      case 'list':
-      case 'map': {
-        const space = elementSpace(spot, at)
-        for (const element of this.elements(at, value)) {
-          this.item(space, element)
-        }
-        return
-      }
-      default:
-        return
-    }
-  }
-
-  private elements(type: GraphValueType, value: unknown): readonly unknown[] {
-    if (type.type === 'map' && typeof value === 'object' && value !== null) {
-      let entries = this.loadedEntries.get(value) ?? this.entryLists.get(value)
-      if (!entries) {
-        entries = entriesOf(value)
-        this.entryLists.set(value, entries)
-      }
-      return entries
-    }
-    if (!Array.isArray(value)) {
-      throw new Error('A list type holds no list')
-    }
-    const elements: unknown[] = value
-    return elements
-  }
-
-  private item(space: Space, value: unknown): void {
-    let held = this.spaces.get(space.id)
-    if (!held) {
-      held = { space, collected: new Map(), values: [], byText: undefined, byValue: undefined }
-      this.spaces.set(space.id, held)
-    }
-    const text = this.textOf(value)
-    if (held.collected.has(text)) {
-      return
-    }
-    held.collected.set(text, value)
-    const type = resolved(space.type)
-    if (type.type === 'object') {
-      for (const [member, below] of members(type)) {
-        const each = memberOf(value, member)
-        if (each !== undefined) {
-          this.collect(graphSpotBelow(space.id, member), below, each)
-        }
-      }
-    } else {
-      this.collect(space.id, type, value)
-    }
-  }
-
-  number(): void {
-    for (const held of this.spaces.values()) {
-      // The default order compares code units.
-      const sorted = [...held.collected.keys()].sort()
-      held.values = sorted.map(text => held.collected.get(text))
-      held.byText = new Map(sorted.map((text, at) => [text, at]))
-      held.collected.clear()
-    }
-  }
-
-  private numberOf(id: string, value: unknown): number {
-    const held = this.spaces.get(id)
-    const byValue = held?.byValue?.get(value)
-    if (byValue !== undefined) {
-      return byValue
-    }
-    if (held && !held.byText) {
-      held.byText = new Map(held.values.map((each, at) => [this.textOf(each), at]))
-    }
-    const number = held?.byText?.get(this.textOf(value))
-    if (number === undefined) {
-      throw new Error(`${id} holds no item ${this.textOf(value)}`)
-    }
-    return number
-  }
-
-  /** A value at `spot` as its record writes it. */
-  written(spot: string, type: GraphValueType, value: unknown): unknown {
-    const at = resolved(type)
-    switch (at.type) {
-      case 'object':
-      case 'shared':
-        return this.numberOf(heldSpace(spot, at).id, value)
-      case 'list':
-      case 'map': {
-        const space = elementSpace(spot, at)
-        return this.elements(at, value).map(element => this.numberOf(space.id, element))
-      }
-      case 'hex':
-        return typeof value === 'string' ? Buffer.from(value, 'hex').toString('base64') : value
-      default:
-        return value
-    }
-  }
-
-  /** Each space's records: their spots, and the values of the space's items there, in item order. */
-  *columns(): Generator<{ spot: string; type: GraphValueType; values: readonly unknown[] }> {
-    for (const { space, values } of this.spaces.values()) {
-      const type = resolved(space.type)
-      const below: [string, GraphValueType, readonly unknown[]][] =
-        type.type === 'object'
-          ? members(type).map(([member, memberType]) => [
-              graphSpotBelow(space.id, member),
-              memberType,
-              values.map(value => memberOf(value, member)),
-            ])
-          : [[space.id, type, values]]
-      for (const [spot, memberType, column] of below) {
-        yield* this.alternatives(spot, memberType, column)
-      }
-    }
-  }
-
-  private *alternatives(
-    spot: string,
-    type: GraphValueType,
-    values: readonly unknown[],
-  ): Generator<{ spot: string; type: GraphValueType; values: readonly unknown[] }> {
-    const at = resolved(type)
-    if (at.type !== 'union') {
-      yield { spot, type, values }
-      return
-    }
-    const loaded = this.loadedChoices.get(spot)
-    const held = this.chosen.get(spot)
-    const chosen = values.map((value, item) =>
-      value === undefined ? -1 : (loaded?.of(item) ?? held?.get(value) ?? graphAlternativeOf(at, value)),
-    )
-    for (const [index, [name, alternative]] of [...at.alternatives].entries()) {
-      yield* this.alternatives(
-        graphSpotBelow(spot, name),
-        alternative,
-        values.map((value, item) => (chosen[item] === index ? value : undefined)),
-      )
-    }
-  }
 }
 
 // A value as read, and its items as read (§8).
@@ -420,14 +186,9 @@ function base64Hex(spot: string, written: unknown): string {
 export class GraphItemReader {
   private readonly spaces = new Map<string, ReadSpace>()
   private readonly spots = new Map<string, ReadSpot>()
-  private readonly chosen = new Map<string, ItemChoices>()
-  private readonly entries = new WeakMap<object, readonly unknown[]>()
-  private everyItemHeld = true
 
   constructor(
     private readonly charge: (owner: string, counted: GraphCounted) => void,
-    // Whether the spec of the shared type `name` accepts `value`.
-    private readonly sharedAccepts: (name: string, value: unknown) => boolean,
   ) {}
 
   /**
@@ -516,10 +277,6 @@ export class GraphItemReader {
       items += entryItems - 2
       depth = Math.max(depth, entryDepth - 1)
     }
-    this.entries.set(
-      map,
-      entries.map(({ value }) => value),
-    )
     return { value: map, items, depth: depth + 1 }
   }
 
@@ -540,9 +297,8 @@ export class GraphItemReader {
     return read
   }
 
-  private sharedCheck({ id, type }: Space): (value: unknown) => boolean {
-    const check = graphValueCheck(type)
-    return value => check(value) && this.sharedAccepts(id, value)
+  private sharedCheck({ type }: Space): (value: unknown) => boolean {
+    return graphValueCheck(type)
   }
 
   private item(space: ReadSpace, number: unknown, by: string): Read {
@@ -620,8 +376,6 @@ export class GraphItemReader {
       )
       // A hex value is read from its bytes, so the alternative accepts it.
       const firstHex = resolved([...at.alternatives.values()][0] ?? at).type === 'hex'
-      const chosen = new ItemChoices()
-      this.chosen.set(spot, chosen)
       return number => {
         let found: Read | undefined
         for (const [index, alternative] of alternatives.entries()) {
@@ -636,7 +390,6 @@ export class GraphItemReader {
             return refused(spot, `holds item ${number} in an alternative not the first that accepts it`)
           }
           found = each
-          chosen.set(number, index)
         }
         return found
       }
@@ -694,11 +447,8 @@ export class GraphItemReader {
       space.count = count
       let last: Read | undefined
       for (let number = 0; number < count; number++) {
-        if (space.held[number] !== true) {
-          this.everyItemHeld = false
-          if (everyValueRead && !space.space.shared) {
-            refused(id, `has item ${number}, which no value holds`)
-          }
+        if (space.held[number] !== true && everyValueRead && !space.space.shared) {
+          refused(id, `has item ${number}, which no value holds`)
         }
         if (space.refused[number]) {
           continue
@@ -710,18 +460,6 @@ export class GraphItemReader {
         last = each
       }
     }
-  }
-
-  /** Once finished, the spaces as a writer collects them, if every item is held. */
-  loaded(): GraphLoadedItems | undefined {
-    if (!this.everyItemHeld) {
-      return undefined
-    }
-    const spaces = [...this.spaces.values()].map(({ space, items }) => ({
-      space,
-      values: items.map(read => read?.value),
-    }))
-    return { spaces, chosen: this.chosen, entries: this.entries }
   }
 }
 

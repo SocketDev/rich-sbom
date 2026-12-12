@@ -739,13 +739,6 @@ export function graphSharedType(
   return type.value
 }
 
-export function graphSharedCheck(
-  set: GraphOverlaySet,
-  name: string,
-): (value: unknown) => boolean {
-  return graphValueCheck(graphSharedType(set, name))
-}
-
 export function sameGraphValueType(
   x: GraphValueType,
   y: GraphValueType,
@@ -790,64 +783,6 @@ export function sameGraphValueType(
       )
     default:
       return y.type === x.type
-  }
-}
-
-export function graphOverlayCheck(
-  set: GraphOverlaySet,
-  name: string,
-): (value: unknown) => boolean {
-  return graphValueCheck(graphOverlayType(set, name))
-}
-
-/** A member's type, and its step in a path (§8 Spot): empty for a map's. */
-export function graphMemberType(
-  type: Extract<GraphValueType, { type: 'map' | 'object' }>,
-  key: string,
-): { readonly type: GraphValueType; readonly step: string } | undefined {
-  if (type.type === 'map') {
-    return { type: type.values, step: '' }
-  }
-  const below = type.properties.get(key)
-  return below && { type: below, step: key }
-}
-
-const structuredTypes = new WeakMap<GraphValueType, boolean>()
-
-// Whether a value of the type may hold a list or a shared value.
-export function graphValueStructured(type: GraphValueType): boolean {
-  switch (type.type) {
-    case 'list':
-    case 'shared':
-      return true
-    case 'ref':
-    case 'map':
-    case 'object':
-    case 'union':
-      break
-    default:
-      return false
-  }
-  let found = structuredTypes.get(type)
-  if (found === undefined) {
-    found = holdsStructure(type)
-    structuredTypes.set(type, found)
-  }
-  return found
-}
-
-function holdsStructure(type: GraphValueType): boolean {
-  switch (type.type) {
-    case 'ref':
-      return graphValueStructured(type.value)
-    case 'map':
-      return graphValueStructured(type.values)
-    case 'object':
-      return [...type.properties.values()].some(graphValueStructured)
-    case 'union':
-      return [...type.alternatives.values()].some(graphValueStructured)
-    default:
-      return false
   }
 }
 

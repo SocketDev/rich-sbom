@@ -1,12 +1,9 @@
 import { MICRO_SBOM_OVERLAY_SPECS } from './micro-sbom-overlays.generated.js'
 import {
-  graphAlternativeOf,
-  graphMemberType,
-  graphValueStructured,
+  graphValueCheck,
   isGraphUnion,
   sameGraphValueType,
 } from '../graph/graph-spec.js'
-import { isObject } from '../format/document.js'
 import { compareCodeUnits, refuseNonIJsonString } from '../util/canonical-json.js'
 
 import type { GraphValueType } from '../graph/graph-spec.js'
@@ -21,23 +18,23 @@ export type {
 export type { MicroSBOMSubjectKind } from '../format/micro-sbom.generated.js'
 export { MICRO_SBOM_OVERLAY_SPECS }
 
+// The registry states `Value`; only `value` (§8) is checked, so it must accept nothing outside `Value`.
 export type GraphOverlaySpec<Value> = {
   readonly subject: string
   readonly repeatable: boolean
-  readonly isValue: (value: unknown) => value is Value
-  // Where a value holds lists and shared values (§8).
   readonly value: GraphValueType
-  // Absent, the positions' values must agree.
-  readonly merge?: (values: readonly unknown[]) => Value | undefined
   // False, writers leave the overlay's values out.
   readonly written?: boolean
+  readonly [declaredValue]?: Value
 }
 
 export type GraphSharedSpec<Value> = {
   readonly shared: true
-  readonly isValue: (value: unknown) => value is Value
   readonly value: GraphValueType
+  readonly [declaredValue]?: Value
 }
+
+declare const declaredValue: unique symbol
 
 export type GraphOverlayDeclaration<Value> =
   GraphOverlaySpec<Value> | GraphSharedSpec<Value>
@@ -124,57 +121,19 @@ function namedTypes(
   return found
 }
 
-export function graphSharedIsValue(
-  spec: GraphOverlayDeclaration<unknown> | undefined,
-  value: unknown,
-): boolean {
-  return spec !== undefined && isGraphSharedSpec(spec) && spec.isValue(value)
-}
+const declaredChecks = new WeakMap<GraphValueType, (value: unknown) => boolean>()
 
-/** Whether every shared value in `value` is one its type's spec accepts. */
-export function graphSharedValuesAccepted(
-  specOf: (name: string) => GraphOverlayDeclaration<unknown> | undefined,
-  type: GraphValueType,
+/** Whether the type `spec` declares (§8) accepts `value`. */
+export function isGraphDeclaredValue<Value>(
+  spec: GraphOverlayDeclaration<Value>,
   value: unknown,
-): boolean {
-  if (!graphValueStructured(type)) {
-    return true
+): value is Value {
+  let check = declaredChecks.get(spec.value)
+  if (!check) {
+    check = graphValueCheck(spec.value)
+    declaredChecks.set(spec.value, check)
   }
-  switch (type.type) {
-    case 'shared':
-      return (
-        graphSharedIsValue(specOf(type.name), value) &&
-        graphSharedValuesAccepted(specOf, type.value, value)
-      )
-    case 'ref':
-      return graphSharedValuesAccepted(specOf, type.value, value)
-    case 'union': {
-      const chosen = [...type.alternatives.values()][graphAlternativeOf(type, value)]
-      return chosen !== undefined && graphSharedValuesAccepted(specOf, chosen, value)
-    }
-    case 'list':
-      return (
-        Array.isArray(value) &&
-        value.every((item: unknown) =>
-          graphSharedValuesAccepted(specOf, type.items, item),
-        )
-      )
-    case 'map':
-    case 'object':
-      return (
-        !isObject(value) ||
-        Object.entries(value).every(([key, member]) => {
-          const below = graphMemberType(type, key)
-          return (
-            !below ||
-            member === undefined ||
-            graphSharedValuesAccepted(specOf, below.type, member)
-          )
-        })
-      )
-    default:
-      return true
-  }
+  return check(value)
 }
 
 /** A subject's value: a repeatable overlay's is the list of its values. */

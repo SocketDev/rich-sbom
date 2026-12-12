@@ -1,7 +1,7 @@
 import { compareCodeUnits, isJsonObject, isJsonValue } from '../util/canonical-json.js'
 import { GRAPH_MAX_DEPTH, iJsonBreakNow, nestsDeeperThan } from '../util/i-json.js'
 import { GRAPH_MAX_VALUE_DEPTH, graphDeepValueError } from '../overlay/overlay-records.js'
-import { graphScopedSpec } from '../overlay/overlay-registry.js'
+import { graphScopedSpec, isGraphDeclaredValue } from '../overlay/overlay-registry.js'
 import {
   CYCLONEDX_COMPONENT_ORDER,
   CYCLONEDX_OVERLAYS,
@@ -236,7 +236,7 @@ export function parseCycloneDX(json: unknown): CycloneDXBom {
       (target, index) => inGraph(target, `${where}.dependsOn[${index}]`),
     )
     const provides = object['provides']
-    if (provides !== undefined && !CYCLONEDX_OVERLAYS['cyclonedx.provides'].isValue(provides)) {
+    if (provides !== undefined && !isGraphDeclaredValue(CYCLONEDX_OVERLAYS['cyclonedx.provides'], provides)) {
       refuse('malformed', `${where}.provides is not a list of strings`)
     }
     dependencies.set(ref, { dependsOn, provides })
@@ -347,7 +347,7 @@ function parseComponent(
     if (member === undefined) {
       return refuse('unknownMember', `${where} has member ${name}`)
     }
-    if (!CYCLONEDX_OVERLAYS[cycloneDXComponentOverlay(member)].isValue(value)) {
+    if (!isGraphDeclaredValue(CYCLONEDX_OVERLAYS[cycloneDXComponentOverlay(member)], value)) {
       refuse('malformed', `${where}.${name} has a value the schema refuses`)
     }
     members.set(member, value)
