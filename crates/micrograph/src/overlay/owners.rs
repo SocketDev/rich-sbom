@@ -285,6 +285,11 @@ impl Owners {
             .collect()
     }
 
+    /// The first index in the document read of a declaration equal to `declared`.
+    pub fn declaration_index(&self, declared: &Declared) -> Option<usize> {
+        self.indices.get(&declared.digest).copied()
+    }
+
     /// For messages only.
     pub fn read_at(&mut self, key: &str, at: usize) {
         self.positions.entry(key.to_string()).or_insert(at);

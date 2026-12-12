@@ -194,6 +194,11 @@ impl Trees {
         Ok(path)
     }
 
+    /// The nodes the level after a counted `prefix` lists under it.
+    pub fn children(&mut self, kind: &str, prefix: &[i32]) -> Read<Arc<[i32]>> {
+        self.listed(kind, prefix.len(), prefix)
+    }
+
     /// Where each of a counted `path`'s positions falls among its siblings.
     pub fn ranks(&mut self, kind: &str, path: &[i32]) -> Read<Vec<Option<usize>>> {
         let mut ranks = Vec::with_capacity(path.len());
