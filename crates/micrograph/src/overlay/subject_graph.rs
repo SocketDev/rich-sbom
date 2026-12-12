@@ -16,7 +16,16 @@ pub struct Graph {
 
 impl Graph {
     pub fn new(spec: &Spec, records: Arc<Records>) -> Graph {
-        let mut blocks = vec![Vec::new(); spec.kinds.len()];
+        let mut counts = vec![0; spec.kinds.len()];
+        for at in 0..records.size as i32 {
+            if let Some(count) = usize::try_from(records.kind_of(at))
+                .ok()
+                .and_then(|kind| counts.get_mut(kind))
+            {
+                *count += 1;
+            }
+        }
+        let mut blocks: Vec<Vec<i32>> = counts.into_iter().map(Vec::with_capacity).collect();
         for at in 0..records.size as i32 {
             if let Some(block) = usize::try_from(records.kind_of(at))
                 .ok()
@@ -35,6 +44,10 @@ impl Graph {
     pub fn evict(&mut self, victims: &FxHashSet<u64>) {
         self.rewrites
             .evict_nested(victims, |memo| memo.evict(victims));
+    }
+
+    pub fn forget_rewrites(&mut self) {
+        self.rewrites.clear();
     }
 
     pub fn size(&self) -> usize {

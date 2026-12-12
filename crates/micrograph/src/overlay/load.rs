@@ -1,5 +1,9 @@
 use std::fmt;
+use std::hash::BuildHasher;
 use std::sync::Arc;
+
+use foldhash::fast::RandomState;
+use hashbrown::HashTable;
 
 use crate::util::seeded::{HashMap, HashSet};
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -400,7 +404,24 @@ pub struct ValueCheck<'a> {
     name: &'a str,
     repeatable: bool,
     value: &'a Type,
-    checked: HashMap<Id, Result<(), OverlayError>>,
+    checked: HashMap<Id, Result<(), Refused>>,
+}
+
+#[derive(Clone, Copy)]
+enum Refused {
+    NoList,
+    Value,
+    Order,
+}
+
+impl Refused {
+    fn detail(self) -> &'static str {
+        match self {
+            Refused::NoList => "holds no list of values",
+            Refused::Value => "holds a value its spec refuses",
+            Refused::Order => "holds values out of order or repeated",
+        }
+    }
 }
 
 impl<'a> ValueCheck<'a> {
@@ -414,21 +435,23 @@ impl<'a> ValueCheck<'a> {
     }
 
     pub fn check(&mut self, pool: &Pool, raw: Id) -> Result<(), OverlayError> {
-        if let Some(known) = self.checked.get(&raw) {
-            return known.clone();
-        }
-        let found = self.checked_now(pool, raw);
-        self.checked.insert(raw, found.clone());
-        found
+        let found = match self.checked.get(&raw) {
+            Some(&known) => known,
+            None => {
+                let found = self.checked_now(pool, raw);
+                self.checked.insert(raw, found);
+                found
+            }
+        };
+        found.map_err(|refused| OverlayError::new("O3", self.name, refused.detail()))
     }
 
-    fn checked_now(&self, pool: &Pool, raw: Id) -> Result<(), OverlayError> {
-        let refused = |detail: &str| Err(OverlayError::new("O3", self.name, detail));
+    fn checked_now(&self, pool: &Pool, raw: Id) -> Result<(), Refused> {
         let one = [raw];
         let elements: &[Id] = if self.repeatable {
             match pool.as_array(raw) {
                 Some(listed) if !listed.is_empty() => listed,
-                _ => return refused("holds no list of values"),
+                _ => return Err(Refused::NoList),
             }
         } else {
             &one
@@ -437,7 +460,7 @@ impl<'a> ValueCheck<'a> {
             .iter()
             .all(|&element| self.value.accepts(pool, element))
         {
-            return refused("holds a value its spec refuses");
+            return Err(Refused::Value);
         }
         if self.repeatable {
             let mut ascending = Ascending::default();
@@ -445,7 +468,7 @@ impl<'a> ValueCheck<'a> {
                 .iter()
                 .all(|&element| ascending.next(pool, element))
             {
-                return refused("holds values out of order or repeated");
+                return Err(Refused::Order);
             }
         }
         Ok(())
@@ -511,11 +534,13 @@ pub struct LoadedOverlay {
     pub records: Vec<LoadedRecord>,
     pub valued: usize,
     depth: usize,
-    // Each record by its scope, and the lengths scopes have, shortest first.
-    scopes: HashMap<Box<[i32]>, usize>,
+    // Each record's index by its scope, and the lengths scopes have, shortest first.
+    scopes: HashTable<usize>,
     lengths: Vec<usize>,
-    // The records whose scope is one subject's path, by the path's scope.
-    singles: HashMap<Box<[i32]>, Vec<usize>>,
+    // Of the records whose scope is one subject's path, the first by the
+    // path's scope; walk order puts the others with that scope after it.
+    singles: HashTable<usize>,
+    seed: RandomState,
 }
 
 impl LoadedOverlay {
@@ -523,21 +548,34 @@ impl LoadedOverlay {
         (key, kind, repeatable, records): ReadOverlay,
         depth: usize,
         valued: usize,
-    ) -> LoadedOverlay {
-        let mut scopes = HashMap::default();
+    ) -> Read<LoadedOverlay> {
+        let seed = RandomState::default();
+        let mut scopes = HashTable::new();
         let mut lengths = Vec::new();
-        let mut singles: HashMap<Box<[i32]>, Vec<usize>> = HashMap::default();
+        let mut singles = HashTable::new();
+        let scope_of = |&at: &usize| seed.hash_one(records[at].scope.as_slice());
+        let above_of = |&at: &usize| seed.hash_one(&records[at].scope[..depth - 1]);
         for (at, LoadedRecord { scope, .. }) in records.iter().enumerate() {
-            scopes.insert(scope.as_slice().into(), at);
+            scopes.insert_unique(scope_of(&at), at, scope_of);
             if !lengths.contains(&scope.len()) {
                 lengths.push(scope.len());
             }
-            if let Some((_, above)) = scope.split_last().filter(|_| scope.len() == depth) {
-                singles.entry(above.into()).or_default().push(at);
+            let Some((_, above)) = scope.split_last().filter(|_| scope.len() == depth) else {
+                continue;
+            };
+            let same = |&first: &usize| {
+                let scope = &records[first].scope;
+                scope.len() == depth && &scope[..depth - 1] == above
+            };
+            let hash = above_of(&at);
+            if singles.find(hash, same).is_none() {
+                singles.insert_unique(hash, at, above_of);
+            } else if !at.checked_sub(1).is_some_and(|before| same(&before)) {
+                return Err(Fail::Error(format!("{key}'s records of one scope are apart")).into());
             }
         }
         lengths.sort_unstable();
-        LoadedOverlay {
+        Ok(LoadedOverlay {
             key,
             kind,
             repeatable,
@@ -547,7 +585,13 @@ impl LoadedOverlay {
             scopes,
             lengths,
             singles,
-        }
+            seed,
+        })
+    }
+
+    fn at_scope(&self, scope: &[i32]) -> Option<usize> {
+        let same = |&at: &usize| self.records[at].scope == scope;
+        self.scopes.find(self.seed.hash_one(scope), same).copied()
     }
 
     // The record whose scope `path` starts with.
@@ -555,8 +599,24 @@ impl LoadedOverlay {
         self.lengths
             .iter()
             .take_while(|&&length| length <= path.len())
-            .find_map(|&length| self.scopes.get(&path[..length]))
-            .map(|&at| &self.records[at])
+            .find_map(|&length| self.at_scope(&path[..length]))
+            .map(|at| &self.records[at])
+    }
+
+    // The records whose scope is one subject's path under `prefix`, in walk order.
+    fn singles_under<'a>(&'a self, prefix: &'a [i32]) -> impl Iterator<Item = &'a LoadedRecord> {
+        let under = |record: &&LoadedRecord| {
+            record.scope.len() == self.depth && record.scope[..self.depth - 1] == *prefix
+        };
+        let same = |&at: &usize| under(&&self.records[at]);
+        let first = match prefix.len() + 1 == self.depth {
+            true => self.singles.find(self.seed.hash_one(prefix), same),
+            false => None,
+        };
+        first
+            .map_or(&[][..], |&first| &self.records[first..])
+            .iter()
+            .take_while(under)
     }
 
     fn values_of(&self, pool: &Pool, reading: &Reading, k: usize) -> Vec<Id> {
@@ -630,7 +690,7 @@ pub fn load(
         let depth = trees.depth(&kind)?;
         for LoadedRecord { reading, .. } in &mut loaded {
             let mut used = vec![false; reading.listed.len()];
-            for &k in &reading.used {
+            for k in reading.used() {
                 used[k] = true;
             }
             for (k, value) in reading.listed.iter_mut().enumerate() {
@@ -654,10 +714,12 @@ pub fn load(
             (key, kind, repeatable, loaded),
             depth,
             valued,
-        ));
+        )?);
     }
     drop(pool);
+    values.drop_index();
     values.shrink_to_fit();
+    trees.settle();
     Ok(Loaded {
         owners,
         values,
@@ -715,7 +777,7 @@ fn read_overlays(
         let mut check = ValueCheck::new(&overlay);
         let mut records = Vec::with_capacity(ranked.len());
         for (_, ReadScope { scope, reading, .. }) in ranked {
-            for &k in &reading.used {
+            for k in reading.used() {
                 check
                     .check(reader.pool_ref(), reading.listed[k])
                     .map_err(Refusal::Overlay)?;
@@ -801,8 +863,7 @@ impl Loaded {
             return Ok(found);
         }
         let Some(LoadedRecord { scope, reading }) = overlay.covering(prefix) else {
-            for &at in overlay.singles.get(prefix).map_or(&[][..], Vec::as_slice) {
-                let LoadedRecord { scope, reading } = &overlay.records[at];
+            for LoadedRecord { scope, reading } in overlay.singles_under(prefix) {
                 if let (Some(&last), Some(k)) = (scope.last(), reading.index_at(0.0)) {
                     found.push((last, overlay.values_of(&self.values, reading, k)));
                 }
@@ -834,9 +895,9 @@ impl HeapBytes for Loaded {
                 .map(|overlay| {
                     overlay.key.heap_bytes()
                         + overlay.kind.heap_bytes()
-                        + overlay.scopes.heap_bytes()
+                        + overlay.scopes.allocation_size()
                         + overlay.lengths.heap_bytes()
-                        + overlay.singles.heap_bytes()
+                        + overlay.singles.allocation_size()
                         + overlay.records.capacity() * size_of::<LoadedRecord>()
                         + overlay
                             .records

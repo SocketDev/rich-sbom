@@ -44,6 +44,43 @@ fn sum(x: f64, y: f64) -> f64 {
     }
 }
 
+struct Marks {
+    size: usize,
+    bits: Vec<u64>,
+    marked: Vec<i32>,
+}
+
+impl Marks {
+    fn new(size: usize) -> Marks {
+        Marks {
+            size,
+            bits: vec![0; size.div_ceil(64)],
+            marked: Vec::new(),
+        }
+    }
+
+    // Out-of-range positions mark as the typed array would: never, so always new.
+    fn mark(&mut self, node: i32) -> bool {
+        let Some(at) = usize::try_from(node).ok().filter(|&at| at < self.size) else {
+            return true;
+        };
+        let (word, bit) = (at / 64, 1u64 << (at % 64));
+        if self.bits[word] & bit != 0 {
+            return false;
+        }
+        self.bits[word] |= bit;
+        self.marked.push(node);
+        true
+    }
+
+    fn clear(&mut self) {
+        for node in self.marked.drain(..) {
+            let at = node as usize;
+            self.bits[at / 64] &= !(1u64 << (at % 64));
+        }
+    }
+}
+
 /// `GraphSubjectIndex`: lists each distinct tree once and counts subjects
 /// from the lists, so a group many members share is walked once whatever its
 /// subjects number.
@@ -57,9 +94,8 @@ pub struct Trees {
     walks: HashMap<(Arc<str>, i32), List>,
     unions: HashMap<String, List>,
     sums: HashMap<(Arc<str>, usize, i32), Arc<[f64]>>,
-    indices: HashMap<usize, Arc<HashMap<i32, usize>>>,
-    marks: Vec<u32>,
-    turn: u32,
+    indices: HashMap<usize, HashMap<i32, u32>>,
+    marks: Marks,
     work: Work,
 }
 
@@ -77,8 +113,7 @@ impl Trees {
             unions: HashMap::default(),
             sums: HashMap::default(),
             indices: HashMap::default(),
-            marks: vec![0; size],
-            turn: 0,
+            marks: Marks::new(size),
             work: Work::new(
                 "overlays",
                 &Meter {
@@ -106,6 +141,14 @@ impl Trees {
         Ok(self.subject(kind)?.levels.len())
     }
 
+    /// Drops the rewrites walks read, which a later walk reads again, and
+    /// the room the last listing marked nodes in.
+    pub fn settle(&mut self) {
+        self.marks.clear();
+        self.marks.marked = Vec::new();
+        self.graph.forget_rewrites();
+    }
+
     /// How many subjects `scope` covers, or none when no subject path starts with it.
     pub fn count(&mut self, kind: &str, scope: &[i32]) -> Read<Option<f64>> {
         if scope.len() > self.depth(kind)? {
@@ -113,7 +156,7 @@ impl Trees {
         }
         for level in 0..scope.len() {
             let list = self.list(kind, level, scope)?;
-            if !self.index_in(&list).contains_key(&scope[level]) {
+            if self.index_of(&list, scope[level]).is_none() {
                 return Ok(None);
             }
         }
@@ -157,7 +200,7 @@ impl Trees {
         let mut offset = 0.0;
         for level in scope.len()..path.len() {
             let list = self.listed(kind, level, path)?;
-            let Some(&at) = self.index_in(&list).get(&path[level]) else {
+            let Some(at) = self.index_of(&list, path[level]) else {
                 return Ok(None);
             };
             offset += if level + 1 == depth {
@@ -204,7 +247,7 @@ impl Trees {
         let mut ranks = Vec::with_capacity(path.len());
         for (level, node) in path.iter().enumerate() {
             let list = self.listed(kind, level, path)?;
-            ranks.push(self.index_in(&list).get(node).copied());
+            ranks.push(self.index_of(&list, *node));
         }
         Ok(ranks)
     }
@@ -270,19 +313,14 @@ impl Trees {
             .unwrap_or(-1)
     }
 
-    fn index_in(&mut self, list: &List) -> Arc<HashMap<i32, usize>> {
+    // A list holds each node at most once and fewer nodes than a u32 counts.
+    fn index_of(&mut self, list: &List, node: i32) -> Option<usize> {
         let address = list.as_ptr() as usize;
-        if let Some(found) = self.indices.get(&address) {
-            return found.clone();
-        }
-        let index: HashMap<i32, usize> = list
-            .iter()
-            .enumerate()
-            .map(|(at, &node)| (node, at))
-            .collect();
-        let index = Arc::new(index);
-        self.indices.insert(address, index.clone());
-        index
+        let index = self.indices.entry(address).or_insert_with(|| {
+            let index = list.iter().zip(0u32..).map(|(&node, at)| (node, at));
+            index.collect()
+        });
+        index.get(&node).map(|&at| at as usize)
     }
 
     fn block(&mut self, kind: i32) -> List {
@@ -420,12 +458,12 @@ impl Trees {
                 }
             }
         }
-        let turn = self.next_turn();
+        self.marks.clear();
         let mut union = Vec::new();
         for list in &lists {
             self.meter.charge(list.len() as f64)?;
             for &dependency in list.iter() {
-                if self.mark(dependency, turn) {
+                if self.marks.mark(dependency) {
                     union.push(dependency);
                 }
             }
@@ -433,30 +471,6 @@ impl Trees {
         let union: List = union.into();
         self.unions.insert(key, union.clone());
         Ok(union)
-    }
-
-    fn next_turn(&mut self) -> u32 {
-        if self.turn == u32::MAX {
-            self.marks.fill(0);
-            self.turn = 0;
-        }
-        self.turn += 1;
-        self.turn
-    }
-
-    // Out-of-range positions mark as the typed array would: never, so always new.
-    fn mark(&mut self, node: i32, turn: u32) -> bool {
-        match usize::try_from(node)
-            .ok()
-            .and_then(|at| self.marks.get_mut(at))
-        {
-            Some(mark) if *mark == turn => false,
-            Some(mark) => {
-                *mark = turn;
-                true
-            }
-            None => true,
-        }
     }
 
     // `step` is a slot of the walk's node kind, so a node of another kind has
@@ -475,12 +489,12 @@ impl Trees {
         replaced: Option<&HashMap<i32, i32>>,
         walk: &Walk,
     ) -> Read<List> {
-        let turn = self.next_turn();
+        self.marks.clear();
         let mut listed = Vec::new();
         let mut stack: Vec<(Vec<i32>, usize)> = Vec::new();
         for &root in roots {
             self.meter.charge(1.0)?;
-            if self.mark(root, turn) {
+            if self.marks.mark(root) {
                 listed.push(root);
                 stack.push((self.steps(root, walk)?, 0));
             }
@@ -495,7 +509,7 @@ impl Trees {
                     .copied()
                     .unwrap_or(child);
                 self.meter.charge(1.0)?;
-                if self.mark(child, turn) {
+                if self.marks.mark(child) {
                     listed.push(child);
                     stack.push((self.steps(child, walk)?, 0));
                 }
@@ -533,7 +547,7 @@ impl Trees {
         kind: i32,
         from: i32,
     ) -> Read<List> {
-        let turn = self.next_turn();
+        self.marks.clear();
         let mut found: HashSet<i32> = HashSet::default();
         let mut pending = Vec::new();
         let mut reads = Vec::new();
@@ -544,7 +558,7 @@ impl Trees {
         for nodes in reads {
             self.meter.charge(nodes.len() as f64)?;
             for node in nodes {
-                if self.mark(node, turn) {
+                if self.marks.mark(node) {
                     pending.push(node);
                 }
             }
@@ -562,7 +576,7 @@ impl Trees {
             let next = self.graph.targets(node, step)?.to_vec();
             self.meter.charge(next.len() as f64)?;
             for node in next {
-                if self.mark(node, turn) {
+                if self.marks.mark(node) {
                     pending.push(node);
                 }
             }
