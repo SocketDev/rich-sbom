@@ -630,7 +630,7 @@ pub fn load(
         let depth = trees.depth(&kind)?;
         for LoadedRecord { reading, .. } in &mut loaded {
             let mut used = vec![false; reading.listed.len()];
-            for &k in &reading.used {
+            for k in reading.used() {
                 used[k] = true;
             }
             for (k, value) in reading.listed.iter_mut().enumerate() {
@@ -715,7 +715,7 @@ fn read_overlays(
         let mut check = ValueCheck::new(&overlay);
         let mut records = Vec::with_capacity(ranked.len());
         for (_, ReadScope { scope, reading, .. }) in ranked {
-            for &k in &reading.used {
+            for k in reading.used() {
                 check
                     .check(reader.pool_ref(), reading.listed[k])
                     .map_err(Refusal::Overlay)?;

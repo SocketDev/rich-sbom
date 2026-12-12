@@ -144,13 +144,7 @@ pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
         let values = overlay
             .records
             .iter()
-            .flat_map(|record| {
-                record
-                    .reading
-                    .used
-                    .iter()
-                    .map(|&k| record.reading.listed[k])
-            })
+            .flat_map(|record| record.reading.used().map(|k| record.reading.listed[k]))
             .collect();
         held.push((owner.key.clone(), values));
         let cursor = Cursor {

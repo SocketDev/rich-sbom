@@ -153,10 +153,87 @@ impl HeapBytes for Symbols {
     }
 }
 
+/// Ascending positions, each at most the bound they were sized for, in the
+/// narrowest type that holds the bound exactly.
+enum Positions {
+    Narrow(Vec<u16>),
+    Middle(Vec<u32>),
+    Wide(Vec<f64>),
+}
+
+impl Positions {
+    fn with_capacity(count: usize, most: f64) -> Positions {
+        if most <= f64::from(u16::MAX) {
+            Positions::Narrow(Vec::with_capacity(count))
+        } else if most <= f64::from(u32::MAX) {
+            Positions::Middle(Vec::with_capacity(count))
+        } else {
+            Positions::Wide(Vec::with_capacity(count))
+        }
+    }
+
+    // `position` is a position at most the bound they were sized for.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn push(&mut self, position: f64) {
+        match self {
+            Positions::Narrow(read) => read.push(position as u16),
+            Positions::Middle(read) => read.push(position as u32),
+            Positions::Wide(read) => read.push(position),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Positions::Narrow(read) => read.len(),
+            Positions::Middle(read) => read.len(),
+            Positions::Wide(read) => read.len(),
+        }
+    }
+
+    fn get(&self, at: usize) -> f64 {
+        match self {
+            Positions::Narrow(read) => f64::from(read[at]),
+            Positions::Middle(read) => f64::from(read[at]),
+            Positions::Wide(read) => read[at],
+        }
+    }
+
+    fn last_at_most(&self, value: f64) -> Option<usize> {
+        let below = match self {
+            Positions::Narrow(read) => read.partition_point(|&each| f64::from(each) <= value),
+            Positions::Middle(read) => read.partition_point(|&each| f64::from(each) <= value),
+            Positions::Wide(read) => read.partition_point(|&each| each <= value),
+        };
+        below.checked_sub(1)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = f64> + '_ {
+        (0..self.len()).map(|at| self.get(at))
+    }
+
+    fn shrink_to_fit(&mut self) {
+        match self {
+            Positions::Narrow(read) => read.shrink_to_fit(),
+            Positions::Middle(read) => read.shrink_to_fit(),
+            Positions::Wide(read) => read.shrink_to_fit(),
+        }
+    }
+}
+
+impl HeapBytes for Positions {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Positions::Narrow(read) => read.heap_bytes(),
+            Positions::Middle(read) => read.heap_bytes(),
+            Positions::Wide(read) => read.heap_bytes(),
+        }
+    }
+}
+
 enum Layout {
     /// Each subject at `positions[k]` has `listed[k]`, or `listed[symbols[k]]`.
     Sparse {
-        positions: Vec<f64>,
+        positions: Positions,
         symbols: Option<Symbols>,
     },
     Entries,
@@ -165,7 +242,7 @@ enum Layout {
     },
     Runs {
         symbols: Symbols,
-        starts: Vec<f64>,
+        starts: Positions,
     },
 }
 
@@ -173,8 +250,6 @@ enum Layout {
 pub struct Reading {
     pub listed: Vec<Id>,
     pub valued: usize,
-    /// Each index into `listed` some subject has, in the order subjects first have it.
-    pub used: Vec<usize>,
     layout: Layout,
 }
 
@@ -187,8 +262,8 @@ impl Reading {
         let none = self.listed.len();
         match &self.layout {
             Layout::Sparse { positions, symbols } => {
-                let k = last_at_most(positions, position)?;
-                if positions[k] != position {
+                let k = positions.last_at_most(position)?;
+                if positions.get(k) != position {
                     return None;
                 }
                 Some(symbols.as_ref().map_or(k, |symbols| symbols.get(k)))
@@ -203,7 +278,7 @@ impl Reading {
                     .filter(|&symbol| symbol != none)
             }
             Layout::Runs { symbols, starts } => {
-                let run = last_at_most(starts, position)?;
+                let run = starts.last_at_most(position)?;
                 (run < symbols.len())
                     .then(|| symbols.get(run))
                     .filter(|&symbol| symbol != none)
@@ -215,7 +290,7 @@ impl Reading {
     pub fn positions(&self) -> Box<dyn Iterator<Item = f64> + '_> {
         let none = self.listed.len();
         match &self.layout {
-            Layout::Sparse { positions, .. } => Box::new(positions.iter().copied()),
+            Layout::Sparse { positions, .. } => Box::new(positions.iter()),
             Layout::Entries => Box::new((0..none).map(|at| at as f64)),
             Layout::Column { symbols } => Box::new(
                 (0..symbols.len())
@@ -226,16 +301,30 @@ impl Reading {
                 (0..symbols.len())
                     .filter(move |&run| symbols.get(run) != none)
                     .flat_map(move |run| {
-                        let (start, end) = (starts[run] as u64, starts[run + 1] as u64);
+                        let (start, end) = (starts.get(run) as u64, starts.get(run + 1) as u64);
                         (start..end).map(|position| position as f64)
                     }),
             ),
         }
     }
 
+    /// Each index into `listed` some subject has, in the order subjects first have it.
+    pub fn used(&self) -> Box<dyn Iterator<Item = usize> + '_> {
+        match &self.layout {
+            Layout::Entries | Layout::Sparse { symbols: None, .. } => {
+                Box::new(0..self.listed.len())
+            }
+            Layout::Sparse {
+                symbols: Some(symbols),
+                ..
+            }
+            | Layout::Column { symbols }
+            | Layout::Runs { symbols, .. } => Box::new(first_uses(symbols, self.listed.len())),
+        }
+    }
+
     pub fn shrink_to_fit(&mut self) {
         self.listed.shrink_to_fit();
-        self.used.shrink_to_fit();
         match &mut self.layout {
             Layout::Sparse { positions, symbols } => {
                 positions.shrink_to_fit();
@@ -256,7 +345,6 @@ impl Reading {
 impl HeapBytes for Reading {
     fn heap_bytes(&self) -> usize {
         self.listed.heap_bytes()
-            + self.used.heap_bytes()
             + match &self.layout {
                 Layout::Sparse { positions, symbols } => {
                     positions.heap_bytes() + symbols.heap_bytes()
@@ -319,11 +407,11 @@ fn read_symbols(name: &str, column: &Column, count: f64, symbols: usize) -> Read
     Ok(read)
 }
 
-fn read_positions(name: &str, pool: &Pool, at: &Member, subjects: f64) -> Read<Vec<f64>> {
+fn read_positions(name: &str, pool: &Pool, at: &Member, subjects: f64) -> Read<Positions> {
     let Some(gaps) = at.list().filter(|gaps| !gaps.is_empty()) else {
         return unfit(name, "has no positions");
     };
-    let mut positions = Vec::with_capacity(gaps.len());
+    let mut positions = Positions::with_capacity(gaps.len(), subjects);
     let mut position = -1.0;
     for (k, &gap) in gaps.iter().enumerate() {
         let least = if k == 0 { 0.0 } else { 1.0 };
@@ -345,21 +433,11 @@ fn read_positions(name: &str, pool: &Pool, at: &Member, subjects: f64) -> Read<V
     Ok(positions)
 }
 
-fn first_uses(symbols: &Symbols, none: usize) -> (Vec<usize>, usize) {
+fn first_uses(symbols: &Symbols, none: usize) -> impl Iterator<Item = usize> + '_ {
     let mut seen = vec![false; none];
-    let mut used = Vec::new();
-    let mut valued = 0;
-    for at in 0..symbols.len() {
-        let symbol = symbols.get(at);
-        if symbol != none {
-            valued += 1;
-            if !seen[symbol] {
-                seen[symbol] = true;
-                used.push(symbol);
-            }
-        }
-    }
-    (used, valued)
+    (0..symbols.len())
+        .map(|at| symbols.get(at))
+        .filter(move |&symbol| symbol != none && !std::mem::replace(&mut seen[symbol], true))
 }
 
 fn no_form<T>(name: &str) -> Read<T> {
@@ -398,7 +476,6 @@ pub fn read_form(
             return Ok(Reading {
                 listed: listed.to_vec(),
                 valued: positions.len(),
-                used: (0..listed.len()).collect(),
                 layout: Layout::Sparse {
                     positions,
                     symbols: None,
@@ -407,11 +484,9 @@ pub fn read_form(
         }
         let listed = read_values(name, pool, values, in_order)?;
         let symbols = read_symbols(name, column, positions.len() as f64, listed.len())?;
-        let (used, _) = first_uses(&symbols, listed.len());
         return Ok(Reading {
             listed,
             valued: positions.len(),
-            used,
             layout: Layout::Sparse {
                 positions,
                 symbols: Some(symbols),
@@ -438,7 +513,6 @@ pub fn read_form(
         return Ok(Reading {
             listed: listed.to_vec(),
             valued: listed.len(),
-            used: (0..listed.len()).collect(),
             layout: Layout::Entries,
         });
     }
@@ -446,11 +520,12 @@ pub fn read_form(
     let none = listed.len();
     if !lengths.present() {
         let symbols = read_symbols(name, column, subjects, none + 1)?;
-        let (used, valued) = first_uses(&symbols, none);
+        let valued = (0..symbols.len())
+            .filter(|&at| symbols.get(at) != none)
+            .count();
         return Ok(Reading {
             listed,
             valued,
-            used,
             layout: Layout::Column { symbols },
         });
     }
@@ -458,11 +533,11 @@ pub fn read_form(
         return unfit(name, "has no run lengths");
     };
     let symbols = read_symbols(name, column, runs.len() as f64, none + 1)?;
-    let mut starts = Vec::with_capacity(runs.len() + 1);
+    let mut starts = Positions::with_capacity(runs.len() + 1, subjects);
     starts.push(0.0);
     let mut valued = 0usize;
     for (run, &length) in runs.iter().enumerate() {
-        let start = starts[run];
+        let start = starts.get(run);
         let fits = pool.as_number(length).filter(|&length| {
             is_position(length)
                 && length >= 1.0
@@ -477,7 +552,7 @@ pub fn read_form(
             valued += length as usize;
         }
     }
-    let end = starts[runs.len()];
+    let end = starts.get(runs.len());
     if end != subjects {
         return unfit(
             name,
@@ -488,11 +563,9 @@ pub fn read_form(
             ),
         );
     }
-    let (used, _) = first_uses(&symbols, none);
     Ok(Reading {
         listed,
         valued,
-        used,
         layout: Layout::Runs { symbols, starts },
     })
 }
@@ -529,7 +602,10 @@ mod tests {
             reading.positions().collect::<Vec<_>>(),
             [0.0, 1.0, 3.0, 4.0]
         );
-        assert_eq!((reading.valued, reading.used.clone()), (4, vec![1, 0]));
+        assert_eq!(
+            (reading.valued, reading.used().collect::<Vec<_>>()),
+            (4, vec![1, 0])
+        );
 
         let zero = pool.number(0.0).unwrap();
         let sparse = FormRecord {
@@ -542,6 +618,24 @@ mod tests {
         let reading = read_form("x", &pool, &sparse, 3.0, true).unwrap();
         let read: Vec<Option<usize>> = (0..3).map(|at| reading.index_at(at as f64)).collect();
         assert_eq!(read, [Some(1), None, Some(0)]);
+
+        for subjects in [70_000.0, 2f64.powi(40)] {
+            let last = subjects - 1.0;
+            let gaps = [0.0, last].map(|n| pool.number(n).unwrap());
+            let wide = FormRecord {
+                at: Member::List(gaps.to_vec()),
+                lengths: Member::Absent,
+                values: Member::Absent,
+                entries: Member::List(vec![a, b]),
+                column: Column::Absent,
+            };
+            let reading = read_form("x", &pool, &wide, subjects, true).unwrap();
+            assert_eq!(reading.positions().collect::<Vec<_>>(), [0.0, last]);
+            assert_eq!(
+                [0.0, last - 1.0, last].map(|at| reading.index_at(at)),
+                [Some(0), None, Some(1)]
+            );
+        }
 
         let unsorted = FormRecord {
             values: Member::List(vec![b, a]),
