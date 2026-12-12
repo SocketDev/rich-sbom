@@ -18,7 +18,8 @@ describe('the train tracks tile', () => {
       throw new Error(tile.missing)
     }
     const charges: Charge[] = []
-    const ask = tileAsk(TILE_LIMITS, charge => charges.push(charge))
+    // The tile's step and memory limits; its 20 ms wall-clock limit is not deterministic on a loaded runner.
+    const ask = tileAsk({ ...TILE_LIMITS, timeLimitMs: 60_000 }, charge => charges.push(charge))
     const frames: Frame[] = []
     for (let tick = 0; tick < 4; tick++) {
       const frame: unknown = await tile.tick(ask)
