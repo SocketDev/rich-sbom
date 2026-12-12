@@ -193,6 +193,7 @@ export type NativeSingleMember = {
 export type NativeValidateOptions = {
   readonly lockfileForm: boolean
   readonly itemBudget?: number
+  readonly treeBudget?: number
 }
 
 export type NativeOverlayPaths = {

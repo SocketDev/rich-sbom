@@ -14,7 +14,7 @@ import {
 } from '../helpers/test-utils.js'
 import { declaredDocument } from '../helpers/test-declarations.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
-import { GraphTextError } from '../../src/graph/graph-errors.js'
+import { GraphBudgetError, GraphTextError } from '../../src/graph/graph-errors.js'
 
 import type { GraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 import type { MicroSBOMRule } from '../../src/format/validate.js'
@@ -435,6 +435,21 @@ function withOverlay(doc: Doc, at: number, record: unknown): Doc {
 describe('validateMicroSBOM on overlays', () => {
   it('accepts the overlays a store writes', async () => {
     expect(await validateMicroSBOM(JSON.stringify(await withOverlays()), FLAGGED)).toEqual([])
+  })
+
+  it('walks the subjects of overlay values within treeBudget', async () => {
+    const text = JSON.stringify(await withOverlays())
+    const within = async (treeBudget: number) =>
+      validateMicroSBOM(text, FLAGGED, { treeBudget }).then(
+        () => true,
+        (error: unknown) => {
+          expect(error).toEqual(new GraphBudgetError('treeBudget', treeBudget))
+          return false
+        },
+      )
+    let least = 0
+    while (!(await within(least))) least += 1
+    expect(least).toBeGreaterThan(0)
   })
 
   it('skips overlays of names the registry lacks', async () => {

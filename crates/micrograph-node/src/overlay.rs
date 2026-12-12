@@ -207,6 +207,7 @@ pub fn document_overlays_of(
 pub struct NativeValidateOptions {
     pub lockfile_form: bool,
     pub item_budget: Option<f64>,
+    pub tree_budget: Option<f64>,
 }
 
 impl From<NativeValidateOptions> for ValidateOptions {
@@ -214,6 +215,7 @@ impl From<NativeValidateOptions> for ValidateOptions {
         ValidateOptions {
             lockfile_form: options.lockfile_form,
             item_budget: options.item_budget,
+            tree_budget: options.tree_budget.unwrap_or(f64::INFINITY),
         }
     }
 }

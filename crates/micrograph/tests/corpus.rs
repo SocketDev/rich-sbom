@@ -402,6 +402,7 @@ fn validate_corpus() {
         let options = ValidateOptions {
             lockfile_form: case["options"]["lockfileForm"].as_bool().unwrap_or(true),
             item_budget: None,
+            tree_budget: f64::INFINITY,
         };
         let problems = validate(
             &spec,
@@ -655,6 +656,7 @@ fn extension_answer(
         ValidateOptions {
             lockfile_form: true,
             item_budget: None,
+            tree_budget: f64::INFINITY,
         },
     )
     .unwrap_or_else(|stopped| panic!("{}", refusal(stopped)));
