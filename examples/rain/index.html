@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>μgraph rain → rivers</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <span class="brand"><span class="mark">μ</span><span>Rain → rivers</span></span>
+    <span class="live" id="live"><span class="pulse"></span><span id="status">starting</span></span>
+  </div>
+</header>
+<main>
+  <section class="readout" id="readout" aria-label="Live readout"></section>
+  <div class="stage">
+    <section class="panel">
+      <div class="map">
+        <canvas id="land" role="img" aria-label="A generated island shaded by height, with rivers drawn from the engine's count of the rain that reaches each cell"></canvas>
+      </div>
+      <p class="hint">Paint rain onto the island: the rivers below it fill from the engine's count of the rain that reaches each cell, and each drop runs down the steps the engine gives. Look lights a cell's catchment (gold) and its way to the sea (white); Dam and Landslide block a valley.</p>
+    </section>
+    <aside class="panel side">
+      <h3>Tools</h3>
+      <div class="seg" id="tools" role="group" aria-label="Tool">
+        <button data-tool="rain" aria-pressed="true">Rain</button>
+        <button data-tool="look" aria-pressed="false">Look</button>
+        <button data-tool="dam" aria-pressed="false">Dam</button>
+        <button data-tool="slide" aria-pressed="false">Landslide</button>
+      </div>
+      <label class="field">Brush <input type="range" id="brush" min="1" max="20" value="6"> <output id="brushOut">6</output>%</label>
+      <div class="acts">
+        <button class="btn" id="storm">Storm</button>
+        <button class="btn" id="everywhere">Rain everywhere</button>
+        <button class="btn" id="clearSky">Clear sky</button>
+        <button class="btn" id="clear">Clear dams</button>
+        <button class="btn" id="rain" aria-pressed="true">Drops on</button>
+      </div>
+      <label class="field">Terrain
+        <select id="size"></select>
+        <button class="btn" id="load">Load</button>
+      </label>
+      <p class="note" id="sizeNote"></p>
+      <h3>Cell <span id="where">hover the map</span></h3>
+      <div class="facts" id="facts"></div>
+      <h3>Last edit <span id="edited">none</span></h3>
+      <div class="facts" id="edit"></div>
+    </aside>
+  </div>
+  <section class="panel prose">
+    <h3>What the numbers are</h3>
+    <ul>
+      <li><b>The terrain</b> is generated from a seed. Each land cell drains to its one steepest lower neighbour, so every drop has exactly one way to the sea and the drainage is a forest: no cycles, no splits.</li>
+      <li><b>The document</b> lists, for each cell, the cells that drain into it (<code>up</code>). A cell where rain falls also lists the <code>cloud</code> cell; the cells that drain into the sea are listed by the <code>sea</code> cell.</li>
+      <li><b>Painting rain</b> changes the document: the painted cells list the cloud, and the engine is rebuilt. The page shows the rebuild time for each edit beside the query times.</li>
+      <li><b>River size</b> is the engine's exact <code>count</code> of paths from a cell up to the cloud (query language §4.4). On a forest that is the number of wet cells whose rain passes the cell: how much rain arrives there. Nothing is drawn by hand.</li>
+      <li><b>Drops</b> run down the downhill steps of the engine's <code>graph</code> answer from the sea up to the wet cells (§6).</li>
+      <li><b>Look</b> asks three queries: the catchment (<code>steps</code> up, with the cell), the way to the sea (<code>reverseSteps</code>), and the wet cells whose rain reaches the cell.</li>
+      <li><b>A dam</b> asks <code>dropped</code> (§5): the cells whose way to the sea passes the dam. They lose their only outlet, so a lake forms there; the page does not raise the water to a spill height. The dam then changes the document: the dammed cells pass no water on, and the rivers below them shrink.</li>
+      <li><b>Every engine answer</b> on the page is shown with its engine time, steps, the memory it held and the cache it built (§8). The terrain size, the rebuild times and the server's memory are the page's own measurements.</li>
+    </ul>
+  </section>
+  <section class="panel">
+    <h3>The queries <span>compiled once per document; Look and Dam pass cells as params</span></h3>
+    <pre class="code" id="queries"></pre>
+  </section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

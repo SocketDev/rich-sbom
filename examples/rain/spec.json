@@ -1,0 +1,66 @@
+{
+  "name": "rain",
+  "version": 1,
+  "inputTypeMember": "of",
+  "rules": {
+    "header": "R0",
+    "version": "R1",
+    "record": "R2",
+    "member": "R3",
+    "target": "R3",
+    "form": "R4",
+    "emptyList": "R5",
+    "lists": "R6",
+    "blocks": "R7",
+    "shared": "R8",
+    "reachable": "R9",
+    "unknown": "R12"
+  },
+  "kinds": [
+    {
+      "name": "site",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [],
+      "keys": { "name": "n" }
+    },
+    {
+      "name": "cell",
+      "identity": [],
+      "slots": [
+        { "role": "site", "arity": "one", "target": "site" },
+        { "role": "up", "arity": "set", "target": "cell" }
+      ],
+      "keys": { "site": "s", "up": "u" }
+    }
+  ],
+  "blocks": [
+    { "kind": "site", "key": "s" },
+    { "kind": "cell", "key": "c" }
+  ],
+  "declarations": {
+    "name": "declaration",
+    "key": "e",
+    "keys": { "name": "n", "subject": "s", "repeatable": "r", "shared": "h", "value": "v", "uses": "u" }
+  },
+  "chunks": {
+    "name": "chunk",
+    "key": "k",
+    "keys": { "name": "n", "declaration": "d", "value": "v" }
+  },
+  "overlays": {
+    "name": "overlay",
+    "key": "o",
+    "keys": { "name": "n", "scope": "s", "subjects": "u", "values": "v", "column": "c", "lengths": "l", "at": "a", "entries": "e", "declaration": "d" }
+  },
+  "roots": "cell",
+  "nodeRules": [],
+  "cycles": { "rule": "R10", "through": [] },
+  "references": { "rule": "R11", "forward": [] },
+  "walks": {
+    "rain": { "from": "cell", "roots": "up", "step": "up" }
+  },
+  "subjects": {},
+  "lifts": [],
+  "domain": { "walk": "rain", "package": "site", "dependencies": { "kind": "cell", "slot": "site" } },
+  "extensions": []
+}
