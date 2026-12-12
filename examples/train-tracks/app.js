@@ -180,7 +180,7 @@ async function submit(text, started) {
   setStatus('asking the engine', 'on')
   const asked = performance.now()
   try {
-    const response = await fetch('/api/document', { method: 'POST', body: text })
+    const response = await fetch('api/document', { method: 'POST', body: text })
     if (!response.ok) {
       throw new Error(`${response.status} ${await response.text()}`)
     }
@@ -875,7 +875,7 @@ function setUpChrome() {
 async function start() {
   setUpChrome()
   setUpTrack()
-  const response = await fetch('/api/start')
+  const response = await fetch('api/start')
   const { spec, layout, queries } = await response.json()
   const { blocks, declarations, chunks, overlays } = JSON.parse(spec)
   state.blockKeys = blocks.map(block => block.key)

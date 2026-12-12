@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>μgraph demos</title>
+<link rel="stylesheet" href="/gallery.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="mark">μ</span>μgraph demos</div>
+  <div class="meter" id="meter">
+    <span><b><!-- count --></b> demos</span>
+    <span><b id="live">0</b> live</span>
+    <span><b id="paused">0</b> paused</span>
+    <span title="engine milliseconds per second the tiles spent; their turns' wall time in the last second, of their share"><b id="tiles-ms">0</b> ms/s tiles <i id="share"></i></span>
+    <span title="engine milliseconds per second the open full view spent"><b id="view-ms">0</b> ms/s view</span>
+    <span title="queries per second, tiles and full view"><b id="qps">0</b> q/s</span>
+    <span title="the most one tile query held, of its memory limit"><b id="held">0</b> held <i id="held-limit"></i></span>
+    <span title="the server's resident memory"><b id="rss">0</b> server</span>
+  </div>
+</header>
+<main class="grid" id="grid"></main>
+<section class="view" id="view" hidden>
+  <div class="vbar">
+    <a class="crumb" id="back" href="/demos">← All demos</a><kbd>Esc</kbd>
+    <b id="view-title"></b>
+    <span class="vnote">tiles paused · the full view has the engine</span>
+  </div>
+</section>
+<!-- demos -->
+</body>
+</html>

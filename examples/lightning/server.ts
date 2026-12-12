@@ -9,7 +9,7 @@ import { validateGraph } from '@socketsecurity/micrograph/graph-validate'
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { GraphChain, GraphQueryNode, GraphQueryPlan, GraphQueryResult, GraphQueryStats } from '@socketsecurity/micrograph/graph-query'
+import type { GraphChain, GraphQueryNode, GraphQueryParams, GraphQueryPlan, GraphQueryResult, GraphQueryStats } from '@socketsecurity/micrograph/graph-query'
 
 const HERE = new URL('./', import.meta.url)
 
@@ -227,6 +227,8 @@ export type Storm = {
   turn: Promise<unknown>
 }
 
+export type Runner = (plan: GraphQueryPlan, params: GraphQueryParams) => Promise<GraphQueryResult>
+
 type Bolt = {
   readonly shade: string
   readonly ok: boolean
@@ -360,21 +362,26 @@ function boltOf(shade: string, result: GraphQueryResult): { bolt: Bolt; paths: n
 }
 
 // One strike at a time, across requests too: the engine queues runs, and a queued run's ms counts its wait.
-export function strike(found: Storm, column: number, count: number): Promise<Strike> {
+export function strike(
+  found: Storm,
+  column: number,
+  count: number,
+  run: Runner = (plan, params) => found.queries.run(plan, { params }),
+): Promise<Strike> {
   if (!Number.isInteger(column) || column < 0 || column >= COLUMNS || !Number.isInteger(count) || count < 1 || count > found.sky.shades.length) {
     return Promise.reject(new RangeError(`No strike at column ${column} with ${count} shades`))
   }
-  const struck = found.turn.then(() => struckNow(found, column, count))
+  const struck = found.turn.then(() => struckNow(found, column, count, run))
   found.turn = struck.catch(() => undefined)
   return struck
 }
 
-async function struckNow({ sky: { shades }, queries, plan }: Storm, column: number, count: number): Promise<Strike> {
+async function struckNow({ sky: { shades }, plan }: Storm, column: number, count: number, run: Runner): Promise<Strike> {
   const top = `0.${column}`
   const started = performance.now()
   const runs: { shade: string; result: GraphQueryResult }[] = []
   for (const shade of shades.slice(0, count)) {
-    runs.push({ shade, result: await queries.run(plan, { params: { shade, top } }) })
+    runs.push({ shade, result: await run(plan, { shade, top }) })
   }
   const wallMs = since(started)
   const answered = runs.map(({ shade, result }) => boltOf(shade, result))
@@ -424,19 +431,31 @@ function integer(text: string | null, name: string): number {
   return Number(text)
 }
 
-async function handle(found: Storm, request: IncomingMessage, response: ServerResponse): Promise<void> {
+// `path` is below where the page is mounted.
+export async function handle(
+  found: Storm,
+  request: IncomingMessage,
+  response: ServerResponse,
+  path: string,
+  ran: (result: GraphQueryResult) => void = () => undefined,
+): Promise<void> {
   const url = new URL(request.url ?? '/', 'http://localhost')
-  if (request.method === 'GET' && url.pathname === '/api/start') {
+  if (request.method === 'GET' && path === '/api/start') {
     json(response, start(found))
     return
   }
-  if (request.method === 'GET' && url.pathname === '/api/strike') {
+  if (request.method === 'GET' && path === '/api/strike') {
     const column = integer(url.searchParams.get('column'), 'column')
     const shades = integer(url.searchParams.get('shades'), 'shades')
-    json(response, await strike(found, column, shades))
+    const run: Runner = async (plan, params) => {
+      const result = await found.queries.run(plan, { params })
+      ran(result)
+      return result
+    }
+    json(response, await strike(found, column, shades, run))
     return
   }
-  const file = request.method === 'GET' ? STATIC[url.pathname] : undefined
+  const file = request.method === 'GET' ? STATIC[path] : undefined
   if (file === undefined) {
     response.writeHead(404).end()
     return
@@ -449,7 +468,7 @@ async function handle(found: Storm, request: IncomingMessage, response: ServerRe
 
 export async function startLightning(found: Storm, port = 0): Promise<{ readonly url: string; close(): Promise<void> }> {
   const server = createServer((request, response) => {
-    handle(found, request, response).catch((error: unknown) => {
+    handle(found, request, response, new URL(request.url ?? '/', 'http://localhost').pathname).catch((error: unknown) => {
       if (response.headersSent) {
         response.destroy()
         return

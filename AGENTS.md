@@ -26,8 +26,9 @@
     per module in `package.json`.
   - Each module lives in the `src/` folder of its area; `src/` holds
     library code only.
-  - ES modules with `.js` import suffixes; modules import nothing from a
-    host.
+  - ES modules with `.js` import suffixes, but `.ts` in files Node runs
+    by type stripping and the modules they import; modules import
+    nothing from a host.
   - Zero comments by default; any comment is a terse non-obvious why,
     never restated code or PR/commit context.
 

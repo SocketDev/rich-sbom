@@ -300,7 +300,7 @@ async function hover(p) {
   if (p < 0) { ctl.hover?.abort(); $('#tip').classList.remove('on'); draw(); return; }
   tip(p, '<div class="q">asking…</div>');
   draw();
-  const body = await ask('hover', `/api/hover?p=${p}`);
+  const body = await ask('hover', `api/hover?p=${p}`);
   if (hovered !== p) return;
   const t = Object.fromEntries((body?.timings ?? []).map((x) => [x.query, x]));
   const bad = [t.dependents, t.bringsIn].find((x) => !x?.ok), dropT = t.dropped;
@@ -450,7 +450,7 @@ async function focus(p) {
   };
   let reader;
   try {
-    const res = await fetch(`/api/focus?p=${p}`, { signal: c.signal });
+    const res = await fetch(`api/focus?p=${p}`, { signal: c.signal });
     if (!res.ok) throw new Error(await res.text());
     reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   } catch (e) { if (!c.signal.aborted) fail(e.message); return; }
@@ -502,7 +502,7 @@ $('#q').addEventListener('input', () => {
   st = setTimeout(async () => {
     const v = $('#q').value.trim();
     if (!v) { ctl.search?.abort(); $('#results').classList.remove('on'); return; }
-    const body = await ask('search', `/api/search?q=${encodeURIComponent(v)}`);
+    const body = await ask('search', `api/search?q=${encodeURIComponent(v)}`);
     if (!body) return;
     const t = body.timings[0];
     $('#qms').textContent = `${ms(t.stats.ms)} ms`;
@@ -512,7 +512,7 @@ $('#q').addEventListener('input', () => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && document.activeElement !== $('#q')) { e.preventDefault(); $('#q').focus(); }
-  if (e.key === 'Escape') { ctl.search?.abort(); $('#results').classList.remove('on'); }
+  if (e.key === 'Escape') { if ($('#results').classList.contains('on')) e.preventDefault(); ctl.search?.abort(); $('#results').classList.remove('on'); }
 });
 
 const recolor = () => { C = null; draw(); };
@@ -525,10 +525,10 @@ $('#theme').addEventListener('click', () => {
 });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', recolor);
 
-setInterval(async () => { const s = await fetch('/api/server').then((r) => r.json()).catch(() => null); if (s) meter({ server: s }, null, 'poll'); }, 3000);
+setInterval(async () => { const s = await fetch('api/server').then((r) => r.json()).catch(() => null); if (s) meter({ server: s }, null, 'poll'); }, 3000);
 
 (async () => {
-  O = await (await fetch('/api/overview')).json();
+  O = await (await fetch('api/overview')).json();
   TEXT = Object.fromEntries(O.focus.map((f) => [f.query, f.text]));
   const d = O.document;
   $('#src').textContent = O.source;

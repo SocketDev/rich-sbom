@@ -9,7 +9,7 @@ import { validateGraph } from '@socketsecurity/micrograph/graph-validate'
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { GraphQueryNode, GraphQueryParams, GraphQueryStats, GraphQueryValue } from '@socketsecurity/micrograph/graph-query'
+import type { GraphQueryFailure, GraphQueryNode, GraphQueryParams, GraphQueryStats, GraphQueryValue } from '@socketsecurity/micrograph/graph-query'
 import type { GraphSpec } from '@socketsecurity/micrograph/graph-spec'
 import type { GraphProblem } from '@socketsecurity/micrograph/graph-validate'
 
@@ -18,7 +18,7 @@ const HERE = new URL('./', import.meta.url)
 export const SPEC_TEXT = await readFile(new URL('spec.json', HERE), 'utf8')
 export const LAYOUT_TEXT = await readFile(new URL('layout.json', HERE), 'utf8')
 const SPEC_JSON: unknown = JSON.parse(SPEC_TEXT)
-const SPEC: GraphSpec = compileGraphSpec(SPEC_JSON)
+export const SPEC: GraphSpec = compileGraphSpec(SPEC_JSON)
 const BLOCKS: readonly { readonly kind: string; readonly key: string }[] = blocksOf(SPEC_JSON)
 const TRAIN_BLOCK = blockOf('train')
 const COLOUR_KEY = memberKey(SPEC_JSON, 'train', 'colour')
@@ -26,7 +26,7 @@ const COLOUR_KEY = memberKey(SPEC_JSON, 'train', 'colour')
 const TRAINS: GraphQueryNode = { op: 'nodes', kind: 'train' }
 const PIECES: GraphQueryNode = { op: 'nodes', kind: 'piece' }
 const RIDES: GraphQueryNode = { op: 'subjects', kind: 'ride' }
-const PATHS: GraphQueryNode = { op: 'paths', walk: 'ride', sources: TRAINS, targets: PIECES }
+export const PATHS: GraphQueryNode = { op: 'paths', walk: 'ride', sources: TRAINS, targets: PIECES }
 const COLOUR: GraphQueryNode = {
   op: 'nodes',
   kind: 'train',
@@ -118,7 +118,7 @@ function memberKey(spec: unknown, kind: string, member: string): string {
 }
 
 // A node's position runs through the node blocks in spec order.
-function blockStarts(doc: unknown): Record<string, number> {
+export function blockStarts(doc: unknown): Record<string, number> {
   const starts: Record<string, number> = {}
   let at = 0
   for (const { key } of BLOCKS) {
@@ -157,7 +157,7 @@ function refusal(error: unknown): GraphProblem {
   throw error
 }
 
-export async function answer(text: string): Promise<Answer> {
+export async function answer(text: string, ran: Ran = () => undefined): Promise<Answer> {
   const started = performance.now()
   const bytes = new TextEncoder().encode(text)
   const timings = { parseMs: 0, validateMs: 0, buildMs: 0, compileMs: 0, totalMs: 0 }
@@ -211,7 +211,9 @@ export async function answer(text: string): Promise<Answer> {
   const runs: Run[] = []
   for (const { query, params, plan } of planned) {
     const result = await queries.run(plan, params === undefined ? {} : { params })
-    const { ok, value, stats } = result.ok ? await listed(result.value, result.stats) : { ok: false, value: result.error, stats: result.stats }
+    const run: Listed = result.ok ? await listed(result.value, result.stats) : { ok: false, value: result.error, stats: result.stats }
+    const { ok, value, stats } = run
+    ran(run.ok ? { stats } : { stats, error: run.value })
     runs.push({ name: query.name, ...(params === undefined ? {} : { params }), ok, value, stats })
   }
   timings.totalMs = since(started)
@@ -227,11 +229,19 @@ export async function answer(text: string): Promise<Answer> {
   }
 }
 
+type Listed =
+  | { readonly ok: true; readonly value: unknown; readonly stats: GraphQueryStats }
+  | { readonly ok: false; readonly value: GraphQueryFailure; readonly stats: GraphQueryStats }
+
+export type Ran = (run: { readonly stats: GraphQueryStats; readonly error?: GraphQueryFailure }) => void
+
 // Subject sets and complemented node sets are listed by runs of their own.
-async function listed(value: GraphQueryValue, stats: GraphQueryStats): Promise<{ ok: boolean; value: unknown; stats: GraphQueryStats }> {
+async function listed(value: GraphQueryValue, stats: GraphQueryStats): Promise<Listed> {
   if (value.sort === 'subjects') {
     const listing = await value.set.paths()
-    return { ok: listing.ok, value: listing.ok ? listing.value : listing.error, stats: sum(stats, listing.stats) }
+    return listing.ok
+      ? { ok: true, value: listing.value, stats: sum(stats, listing.stats) }
+      : { ok: false, value: listing.error, stats: sum(stats, listing.stats) }
   }
   if (value.sort === 'nodes' && value.complemented) {
     if (!value.universe) {
@@ -276,14 +286,19 @@ function json(response: ServerResponse, value: unknown): void {
   response.end(text)
 }
 
-async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-  const path = new URL(request.url ?? '/', 'http://localhost').pathname
+// `path` is below where the page is mounted.
+export async function handle(
+  request: IncomingMessage,
+  response: ServerResponse,
+  path: string,
+  ran?: Ran,
+): Promise<void> {
   if (request.method === 'GET' && path === '/api/start') {
     json(response, { spec: SPEC_TEXT, layout: LAYOUT_TEXT, queries: [...QUERIES, ALONE] })
     return
   }
   if (request.method === 'POST' && path === '/api/document') {
-    json(response, await answer(await body(request)))
+    json(response, await answer(await body(request), ran))
     return
   }
   const found = request.method === 'GET' ? STATIC[path] : undefined
@@ -299,7 +314,7 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
 
 export async function startTrainTracks(port = 0): Promise<{ readonly url: string; close(): Promise<void> }> {
   const server = createServer((request, response) => {
-    handle(request, response).catch((error: unknown) => {
+    handle(request, response, new URL(request.url ?? '/', 'http://localhost').pathname).catch((error: unknown) => {
       if (response.headersSent) {
         response.destroy()
         return

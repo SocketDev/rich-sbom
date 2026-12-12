@@ -221,7 +221,7 @@ async function fire(column) {
   const shades = Number($('shades').value)
   const asked = performance.now()
   try {
-    const response = await fetch(`/api/strike?column=${column}&shades=${shades}`)
+    const response = await fetch(`api/strike?column=${column}&shades=${shades}`)
     if (!response.ok) throw new Error(await response.text())
     const strike = await response.json()
     const roundTrip = performance.now() - asked
@@ -343,7 +343,7 @@ function setupTheme() {
 
 async function main() {
   setupTheme()
-  const response = await fetch('/api/start')
+  const response = await fetch('api/start')
   if (!response.ok) throw new Error(await response.text())
   state.sky = await response.json()
   $('query').textContent = JSON.stringify(state.sky.query, null, 2)

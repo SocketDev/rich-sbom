@@ -4,6 +4,7 @@
     "composite": false,
     "declaration": false,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "rootDir": "."
   },
   "include": ["src", "test", "examples", "scripts", "vitest.config.ts"],

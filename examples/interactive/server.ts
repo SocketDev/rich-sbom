@@ -22,7 +22,7 @@ import type {
   GraphQueryPlan,
   GraphQueryStats,
   GraphQueryValue,
-  GraphRunOptions,
+  GraphListOptions,
   QueryExpr,
   GraphQuerySort,
 } from '@socketsecurity/micrograph/graph-query'
@@ -417,14 +417,21 @@ function added(a: GraphQueryStats, b: GraphQueryStats): GraphQueryStats {
   return { ms: a.ms + b.ms, steps: a.steps + b.steps, held: Math.max(a.held, b.held), built: a.built + b.built }
 }
 
+export type Ran = (run: { readonly stats: GraphQueryStats; readonly error?: GraphQueryFailure }) => void
+
+/** A caller's limits for a run and its listing, and where its stats go, in place of the explorer's own. */
+export type Runs = { readonly limits: GraphListOptions & { readonly timeLimitMs: number; readonly memoryLimit: number }; readonly ran: Ran }
+
 class Explorer {
   readonly engine: GraphQueryEngine
   readonly plans = new Map<string, GraphQueryPlan>()
   answered = 0
   private turn: Promise<unknown> = Promise.resolve()
+  private readonly ran: Ran
 
-  constructor(engine: GraphQueryEngine, development: boolean) {
+  constructor(engine: GraphQueryEngine, development: boolean, ran: Ran) {
     this.engine = engine
+    this.ran = ran
     for (const [name, query] of Object.entries(QUERIES)) {
       if (development || !('development' in query)) {
         this.plans.set(name, engine.compile(query.query))
@@ -433,29 +440,33 @@ class Explorer {
   }
 
   // One run at a time, skipped when its asker is gone by its turn, so abandoned hovers cost nothing.
-  ask(query: QueryName, params: Record<string, string> = {}, live: () => boolean = () => true): Promise<Answer | undefined> {
-    const turn = this.turn.then(() => (live() ? this.run(query, params) : undefined))
+  ask(query: QueryName, params: Record<string, string> = {}, live: () => boolean = () => true, runs?: Runs): Promise<Answer | undefined> {
+    const turn = this.turn.then(() => (live() ? this.run(query, params, runs) : undefined))
     this.turn = turn.catch(() => undefined)
     return turn
   }
 
-  private async run(query: QueryName, params: Record<string, string>): Promise<Answer> {
+  private async run(query: QueryName, params: Record<string, string>, runs?: Runs): Promise<Answer> {
     const plan = got(this.plans, query)
     const { defaultMemoryLimit } = this.engine
-    const memoryLimit = query === 'why' ? Math.max(WHY_MEMORY, defaultMemoryLimit) : defaultMemoryLimit
-    const limits: GraphRunOptions = { timeLimitMs: TIME_LIMIT_MS, memoryLimit }
+    const { limits, ran }: Runs = runs ?? {
+      limits: { timeLimitMs: TIME_LIMIT_MS, memoryLimit: query === 'why' ? Math.max(WHY_MEMORY, defaultMemoryLimit) : defaultMemoryLimit },
+      ran: this.ran,
+    }
+    const { memoryLimit, timeLimitMs } = limits
     const started = performance.now()
-    const result = await this.engine.run(plan, { params, ...limits })
+    const result = await this.engine.run(plan, { ...limits, params })
     this.answered++
     const caveat = result.problems.reduce((sum, problem) => sum + problem.nodes.length, 0)
     const outcome: Outcome<{ readonly value: Listed }> = result.ok
-      ? await this.listed(result.value, result.stats, { memoryLimit, timeLimitMs: Math.max(1, TIME_LIMIT_MS - result.stats.ms) })
+      ? await this.listed(result.value, result.stats, { ...limits, timeLimitMs: Math.max(1, timeLimitMs - result.stats.ms) })
       : { ok: false, error: result.error, stats: result.stats }
+    ran(outcome.ok ? { stats: outcome.stats } : { stats: outcome.stats, error: outcome.error })
     return { query, memoryLimit, wallMs: performance.now() - started, caveat, ...outcome }
   }
 
   // Sets and all-but answers are listed in a run of their own, charged to the same answer and its time limit.
-  private async listed(value: GraphQueryValue, stats: GraphQueryStats, limits: GraphRunOptions): Promise<Outcome<{ readonly value: Listed }>> {
+  private async listed(value: GraphQueryValue, stats: GraphQueryStats, limits: GraphListOptions): Promise<Outcome<{ readonly value: Listed }>> {
     switch (value.sort) {
       case 'nodes': {
         if (!value.complemented) {
@@ -573,18 +584,19 @@ function json(value: unknown): string {
 export type ExplorerOptions = {
   readonly document: Uint8Array
   readonly source: string
-  readonly port?: number
+  readonly ran?: Ran
 }
 
-export async function startExplorer({ document, source, port = 0 }: ExplorerOptions) {
+export async function explorer({ document, source, ran = () => undefined }: ExplorerOptions) {
   const loadStarted = performance.now()
+  const bytes = document.length
   const doc: unknown = JSON.parse(new TextDecoder().decode(document))
   const index = indexDocument(doc)
   const development = index.declares.has(DEVELOPMENT)
   const overlays = development ? await MicroSBOMOverlays.load(doc, (id: string) => id, REGISTRY) : undefined
   const loadMs = performance.now() - loadStarted
   const engineStarted = performance.now()
-  const explorer = new Explorer(new GraphQueryEngine(MICRO_SBOM_SPEC, document, overlays ? { overlays } : {}), development)
+  const explorer = new Explorer(new GraphQueryEngine(MICRO_SBOM_SPEC, document, overlays ? { overlays } : {}), development, ran)
   const engineMs = performance.now() - engineStarted
   const labels = labeller(index)
   const { band, rank, dependsOn } = topology(index)
@@ -622,7 +634,7 @@ export async function startExplorer({ document, source, port = 0 }: ExplorerOpti
   const overview = () => ({
     source,
     document: {
-      bytes: document.length,
+      bytes,
       nodes: index.nodes.length,
       edges: index.edges,
       packages: index.packages.length,
@@ -668,10 +680,10 @@ export async function startExplorer({ document, source, port = 0 }: ExplorerOpti
         : unexpected(value),
   }
 
-  const hover = async (pkg: number, live: () => boolean) => {
+  const hover = async (pkg: number, live: () => boolean, runs?: Runs) => {
     const params = { id: at(index.packages, pkg) }
     // Queued at once, so no focus query runs between them.
-    const answers = await Promise.all(HOVER.map(name => explorer.ask(name, params, live)))
+    const answers = await Promise.all(HOVER.map(name => explorer.ask(name, params, live, runs)))
     if (!answers.every((found): found is Answer => found !== undefined)) {
       return undefined
     }
@@ -706,23 +718,9 @@ export async function startExplorer({ document, source, port = 0 }: ExplorerOpti
   }
 
   const page = await readFile(new URL('./index.html', import.meta.url))
-  // Only this server's own names, so a page whose name rebinds to 127.0.0.1 cannot read the document.
-  const hosts = new Set<string>()
-  const http = createServer((req, res) => {
-    route(req, res).catch((error: unknown) => {
-      if (!res.headersSent) {
-        res.writeHead(500, { 'content-type': 'text/plain' })
-      }
-      res.end(error instanceof Error ? error.message : String(error))
-    })
-  })
 
-  async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (!hosts.has(req.headers.host ?? '')) {
-      res.writeHead(403, { 'content-type': 'text/plain' })
-      res.end('Forbidden')
-      return
-    }
+  // `path` is below where the page is mounted.
+  async function route(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost')
     let closed = false
     res.on('close', () => {
@@ -739,7 +737,7 @@ export async function startExplorer({ document, source, port = 0 }: ExplorerOpti
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
       res.end(json(body))
     }
-    switch (url.pathname) {
+    switch (path) {
       case '/':
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
         res.end(page)
@@ -768,6 +766,28 @@ export async function startExplorer({ document, source, port = 0 }: ExplorerOpti
         return notFound(res)
     }
   }
+
+  return { route, hover, packages: index.packages.length, band, rank }
+}
+
+export type ServeOptions = ExplorerOptions & { readonly port?: number }
+
+export async function startExplorer({ port = 0, ...options }: ServeOptions) {
+  const { route } = await explorer(options)
+  // Only this server's own names, so a page whose name rebinds to 127.0.0.1 cannot read the document.
+  const hosts = new Set<string>()
+  const http = createServer((req, res) => {
+    if (!hosts.has(req.headers.host ?? '')) {
+      res.writeHead(403, { 'content-type': 'text/plain' }).end('Forbidden')
+      return
+    }
+    route(req, res, new URL(req.url ?? '/', 'http://localhost').pathname).catch((error: unknown) => {
+      if (!res.headersSent) {
+        res.writeHead(500, { 'content-type': 'text/plain' })
+      }
+      res.end(error instanceof Error ? error.message : String(error))
+    })
+  })
 
   await new Promise<void>(resolve => http.listen(port, '127.0.0.1', resolve))
   const address: AddressInfo | string | null = http.address()
