@@ -332,9 +332,9 @@ pub struct ValidateOptions {
     pub item_budget: Option<f64>,
 }
 
-/// `validateMicroSBOM`: the core rules, then, where they find no break, the
-/// overlay rules and the spec's extensions, which read the paths of the
-/// registry's overlays they name.
+/// The core rules, then, where they find no break, the overlay rules and
+/// the spec's extensions, which read the paths of the registry's overlays
+/// they name.
 pub fn validate(
     spec: &Arc<Spec>,
     json: &[u8],
