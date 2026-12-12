@@ -8,6 +8,7 @@ import { graphDeclarationOf, graphKeyedRecord, placeGraphDeclarations } from '..
 import { GraphOverlayError } from '../../src/overlay/overlay-forms.js'
 import {
   MICRO_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
 import { MicroSBOMOverlays, composeMicroSBOMOverlays } from '../../src/overlay/overlay.js'
@@ -17,23 +18,20 @@ import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 
 import type { MicroSBOM } from '../../src/format/document.js'
 import type { MicroSBOMStore } from '../../src/store/store.js'
-import type {
-  GraphOverlayRegistry,
-  MicroSBOMOverlayValues,
-} from '../../src/overlay/overlay-registry.js'
+import type { GraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 
-const AS_TEXT = defineGraphOverlayRegistry<MicroSBOMOverlayValues & { 'example.x': string }>({
-  ...MICRO_SBOM_OVERLAYS,
+const AS_TEXT = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
   'example.x': { subject: 'package', repeatable: false, value: { type: 'string' } },
 })
 
-const AS_NUMBER = defineGraphOverlayRegistry<MicroSBOMOverlayValues & { 'example.x': number }>({
-  ...MICRO_SBOM_OVERLAYS,
+const AS_NUMBER = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
   'example.x': { subject: 'package', repeatable: false, value: { type: 'natural' } },
 })
 
-const ON_MEMBERS = defineGraphOverlayRegistry<MicroSBOMOverlayValues & { 'example.x': string }>({
-  ...MICRO_SBOM_OVERLAYS,
+const ON_MEMBERS = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
   'example.x': { subject: 'member', repeatable: false, value: { type: 'string' } },
 })
 

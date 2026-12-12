@@ -1,71 +1,64 @@
 // Generated from micro-sbom-overlays.json by `pnpm run generate`.
 
-import { compileOverlaySet, graphOverlayType } from '../graph/graph-spec.js'
-import { MICRO_SBOM_SUBJECT_KINDS } from '../format/micro-sbom.generated.js'
-import json from './micro-sbom-overlays.json' with { type: 'json' }
+import { graphRegistryDeclaration, graphTypeDeclaration } from './overlay-type-declarations.js'
 
-import type { GraphOverlaySpec } from './overlay-registry.js'
+import type { GraphDeclaredValue, GraphRegistryValues } from './overlay-type-declarations.js'
 
-export type MicroSBOMGeneratedBy = { name: string; version?: string }
+const MICRO_SBOM_GENERATED_BY = graphTypeDeclaration({
+  type: 'object',
+  properties: {
+    name: { type: 'string' },
+    version: { type: 'string' },
+  },
+  required: ['name'],
+})
+
+export type MicroSBOMGeneratedBy = GraphDeclaredValue<typeof MICRO_SBOM_GENERATED_BY>
+
+const MICRO_SBOM_LOCATION = graphTypeDeclaration({
+  type: 'object',
+  properties: {
+    file: { type: 'string' },
+    start: { type: 'natural' },
+    end: { type: 'natural' },
+  },
+  required: ['file'],
+})
 
 // `file` is relative to the producer's input.
-export type MicroSBOMLocation = { file: string; start?: number; end?: number }
+export type MicroSBOMLocation = GraphDeclaredValue<typeof MICRO_SBOM_LOCATION>
 
-export type MicroSBOMOverlayValues = {
-  producer: MicroSBOMGeneratedBy
-  environment: Readonly<Record<string, string>>
-  definedAt: MicroSBOMLocation
-  declarations: MicroSBOMLocation
-  writtenAt: MicroSBOMLocation
-}
-
-const SET = compileOverlaySet(json, MICRO_SBOM_SUBJECT_KINDS)
-
-export const MICRO_SBOM_OVERLAY_SPECS: {
-  readonly producer: GraphOverlaySpec<MicroSBOMOverlayValues['producer']> & {
-    readonly subject: 'producer'
-  }
-  readonly environment: GraphOverlaySpec<MicroSBOMOverlayValues['environment']> & {
-    readonly subject: 'workspace'
-  }
-  readonly definedAt: GraphOverlaySpec<MicroSBOMOverlayValues['definedAt']> & {
-    readonly subject: 'member'
-  }
-  readonly declarations: GraphOverlaySpec<MicroSBOMOverlayValues['declarations']> & {
-    readonly subject: 'memberDependency'
-  }
-  readonly writtenAt: GraphOverlaySpec<MicroSBOMOverlayValues['writtenAt']> & {
-    readonly subject: 'memberDependency'
-  }
-} = {
+export const MICRO_SBOM_OVERLAY_DECLARATIONS = graphRegistryDeclaration({
   producer: {
     subject: 'producer',
     repeatable: false,
     written: true,
-    value: graphOverlayType(SET, 'producer'),
+    value: { type: 'ref', name: 'generatedBy', value: MICRO_SBOM_GENERATED_BY },
   },
   environment: {
     subject: 'workspace',
     repeatable: false,
     written: true,
-    value: graphOverlayType(SET, 'environment'),
+    value: { type: 'map', values: { type: 'string' } },
   },
   definedAt: {
     subject: 'member',
     repeatable: true,
     written: true,
-    value: graphOverlayType(SET, 'definedAt'),
+    value: { type: 'ref', name: 'location', value: MICRO_SBOM_LOCATION },
   },
   declarations: {
     subject: 'memberDependency',
     repeatable: true,
     written: true,
-    value: graphOverlayType(SET, 'declarations'),
+    value: { type: 'ref', name: 'location', value: MICRO_SBOM_LOCATION },
   },
   writtenAt: {
     subject: 'memberDependency',
     repeatable: true,
     written: true,
-    value: graphOverlayType(SET, 'writtenAt'),
+    value: { type: 'ref', name: 'location', value: MICRO_SBOM_LOCATION },
   },
-}
+})
+
+export type MicroSBOMOverlayValues = GraphRegistryValues<typeof MICRO_SBOM_OVERLAY_DECLARATIONS>

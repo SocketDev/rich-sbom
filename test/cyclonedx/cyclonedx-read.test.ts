@@ -4,7 +4,7 @@ import { microSBOMMacrograph } from '../../src/format/macrograph.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import {
-  MICRO_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
 import { MicroSBOMStore } from '../../src/store/store.js'
@@ -19,7 +19,7 @@ import {
   reorderedCycloneDX,
 } from '../helpers/test-cyclonedx.js'
 import { parseCycloneDX } from '../../src/cyclonedx/cyclonedx-bom.js'
-import { CYCLONEDX_OVERLAYS, cycloneDXComponentOverlay } from '../../src/cyclonedx/cyclonedx-overlays.js'
+import { CYCLONEDX_OVERLAY_DECLARATIONS, cycloneDXComponentOverlay } from '../../src/cyclonedx/cyclonedx-overlays.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../../src/overlay/overlay-records.js'
 import { nestedObjectText } from '../helpers/test-utils.js'
 import { cycloneDXRun } from '../../src/cyclonedx/cyclonedx-equivalence.js'
@@ -27,15 +27,15 @@ import { addCycloneDX, cycloneDXPurl } from '../../src/cyclonedx/cyclonedx-read.
 
 import type { MicroSBOMListFlags } from '../../src/format/document.js'
 import type { MicroSBOMMacrographWorkspace } from '../../src/format/macrograph.js'
-import type { MicroSBOMOverlayValues } from '../../src/overlay/overlay-registry.js'
+import type { GraphOverlayValues } from '../../src/overlay/overlay-registry.js'
 import type { JsonValue } from '../../src/util/canonical-json.js'
-import type { CycloneDXComponentMember, CycloneDXOverlayValues } from '../../src/cyclonedx/cyclonedx-overlays.js'
+import type { CycloneDXComponentMember } from '../../src/cyclonedx/cyclonedx-overlays.js'
 
-type Values = MicroSBOMOverlayValues & CycloneDXOverlayValues
+type Values = GraphOverlayValues<typeof REGISTRY>
 
-const REGISTRY = defineGraphOverlayRegistry<Values>({
-  ...MICRO_SBOM_OVERLAYS,
-  ...CYCLONEDX_OVERLAYS,
+const REGISTRY = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...CYCLONEDX_OVERLAY_DECLARATIONS,
 })
 
 async function read(json: unknown, source?: string) {

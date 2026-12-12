@@ -4,7 +4,7 @@ import {
   MicroSBOMOverlays,
   composeMicroSBOMOverlays,
 } from '../../src/overlay/overlay.js'
-import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
+import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 import {
   forEachGraphSubject,
   storeSubjectGraph,
@@ -15,28 +15,11 @@ import { identity, microSBOMOf } from './test-utils.js'
 import { withUnresolved } from './test-walk-reference.js'
 
 import type { MicroSBOMExportOptions } from '../../src/format/micro-sbom-export.js'
-import type {
-  GraphOverlayRegistry,
-  MicroSBOMOverlayValues,
-  MicroSBOMSubjectKind,
-} from '../../src/overlay/overlay-registry.js'
+import type { GraphOverlayValues, MicroSBOMSubjectKind } from '../../src/overlay/overlay-registry.js'
 import type { Random } from './test-scenarios.js'
-import type { GraphValueType } from '../../src/graph/graph-spec.js'
+import type { JsonValue } from '../../src/util/canonical-json.js'
 
-type Note = { [member: string]: unknown }
-
-export type GeneratedValues = MicroSBOMOverlayValues & {
-  'test.note': Note
-  'test.producer': Note
-  'test.workspace': Note
-  'test.member': Note
-  'test.group': Note
-  'test.use': Note
-  'test.memberDependency': Note
-  'test.package': Note
-  'test.producerPackage': Note
-  'test.lists': Note
-}
+type Note = { readonly [member: string]: JsonValue }
 
 const KINDS = [
   'producer',
@@ -49,8 +32,8 @@ const KINDS = [
   'producerPackage',
 ] as const satisfies readonly MicroSBOMSubjectKind[]
 
-export const GENERATED_REGISTRY: GraphOverlayRegistry<GeneratedValues> = {
-  ...MICRO_SBOM_OVERLAYS,
+export const GENERATED_REGISTRY = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
   'test.note': { shared: true, value: { type: 'json' } },
   'test.producer': { subject: 'producer', repeatable: false, value: { type: 'json' } },
   'test.workspace': { subject: 'workspace', repeatable: false, value: { type: 'json' } },
@@ -77,17 +60,15 @@ export const GENERATED_REGISTRY: GraphOverlayRegistry<GeneratedValues> = {
     repeatable: false,
     value: {
       type: 'object',
-      properties: new Map<string, GraphValueType>([
-        [
-          'notes',
-          { type: 'list', items: { type: 'shared', name: 'test.note', value: { type: 'json' } } },
-        ],
-        ['lines', { type: 'list', items: { type: 'natural' } }],
-      ]),
-      required: [],
+      properties: {
+        notes: { type: 'list', items: { type: 'shared', name: 'test.note', value: { type: 'json' } } },
+        lines: { type: 'list', items: { type: 'natural' } },
+      },
     },
   },
-}
+})
+
+export type GeneratedValues = GraphOverlayValues<typeof GENERATED_REGISTRY>
 
 function note(next: Random): Note {
   const text = 'x'.repeat(below(next, 90))

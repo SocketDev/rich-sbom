@@ -1,4 +1,4 @@
-import { MICRO_SBOM_OVERLAY_SPECS } from './micro-sbom-overlays.generated.js'
+import { MICRO_SBOM_OVERLAY_DECLARATIONS } from './micro-sbom-overlays.generated.js'
 import {
   graphValueCheck,
   isGraphUnion,
@@ -6,9 +6,15 @@ import {
 } from '../graph/graph-spec.js'
 import { compareCodeUnits, refuseNonIJsonString } from '../util/canonical-json.js'
 
-import type { GraphValueType } from '../graph/graph-spec.js'
+import type { GraphNamedValueType, GraphValueType } from '../graph/graph-spec.js'
 import type { MicroSBOMSubjectKind } from '../format/micro-sbom.generated.js'
 import type { MicroSBOMOverlayValues } from './micro-sbom-overlays.generated.js'
+import type {
+  GraphEntryDeclaration,
+  GraphRegistryDeclaration,
+  GraphRegistryValues,
+  GraphTypeDeclaration,
+} from './overlay-type-declarations.js'
 
 export type {
   MicroSBOMGeneratedBy,
@@ -16,7 +22,7 @@ export type {
   MicroSBOMOverlayValues,
 } from './micro-sbom-overlays.generated.js'
 export type { MicroSBOMSubjectKind } from '../format/micro-sbom.generated.js'
-export { MICRO_SBOM_OVERLAY_SPECS }
+export { MICRO_SBOM_OVERLAY_DECLARATIONS }
 
 // The registry states `Value`; only `value` (§8) is checked, so it must accept nothing outside `Value`.
 export type GraphOverlaySpec<Value> = {
@@ -82,39 +88,44 @@ export function graphReferencedSpec<Values>(
   return spec
 }
 
-export function graphSharedTypes(type: GraphValueType): Map<string, GraphValueType> {
-  return namedTypes(type, false)
+export function graphSharedTypes(type: GraphValueType): Map<string, GraphNamedValueType> {
+  return namedTypes(type, false, 'A value type')
 }
 
 function namedTypes(
   type: GraphValueType,
   refs: boolean,
-  found: Map<string, GraphValueType> = new Map(),
-): Map<string, GraphValueType> {
+  where: string,
+  found: Map<string, GraphNamedValueType> = new Map(),
+): Map<string, GraphNamedValueType> {
   switch (type.type) {
     case 'ref':
-    case 'shared':
+    case 'shared': {
+      const known = found.get(type.name)
       if (type.type === 'ref' && !refs) {
-        namedTypes(type.value, refs, found)
-      } else if (!found.has(type.name)) {
-        found.set(type.name, type.value)
-        namedTypes(type.value, refs, found)
+        namedTypes(type.value, refs, where, found)
+      } else if (!known) {
+        found.set(type.name, type)
+        namedTypes(type.value, refs, where, found)
+      } else if (!sameGraphValueType(known, type)) {
+        throw new Error(`${where} gives type ${type.name} two types`)
       }
       break
+    }
     case 'map':
-      namedTypes(type.values, refs, found)
+      namedTypes(type.values, refs, where, found)
       break
     case 'list':
-      namedTypes(type.items, refs, found)
+      namedTypes(type.items, refs, where, found)
       break
     case 'union':
       for (const alternative of type.alternatives.values()) {
-        namedTypes(alternative, refs, found)
+        namedTypes(alternative, refs, where, found)
       }
       break
     case 'object':
       for (const property of type.properties.values()) {
-        namedTypes(property, refs, found)
+        namedTypes(property, refs, where, found)
       }
       break
   }
@@ -176,15 +187,118 @@ function refuseDeclaredName(name: string, what: string): void {
   }
 }
 
+/** A registry's values, by name. */
+export type GraphOverlayValues<R> = R extends GraphOverlayRegistry<infer Values> ? Values : never
+
+/**
+ * The registry `declarations` declare, each value as its declared type accepts it.
+ * Refuses as `checkGraphOverlayRegistry` does, and a union of fewer than two
+ * alternatives or one with a `/` or `#` in an alternative's name, or an object that
+ * requires a member it does not have.
+ */
+export function defineGraphOverlayRegistry<const R extends GraphRegistryDeclaration>(
+  declarations: R,
+): GraphOverlayRegistry<GraphRegistryValues<R>> {
+  const registry: { readonly [name: string]: GraphOverlayDeclaration<never> } = Object.fromEntries(
+    Object.entries(declarations).map(([name, entry]) => [name, compiledEntry(name, entry)]),
+  )
+  if (!declaresEvery(declarations, registry)) {
+    throw new Error('A registry declaration lost an entry while it was compiled')
+  }
+  checkGraphOverlayRegistry(registry)
+  return registry
+}
+
+function declaresEvery<R extends GraphRegistryDeclaration, Value>(
+  declarations: R,
+  registry: { readonly [name: string]: Value },
+): registry is { readonly [name: string]: Value } & { readonly [Name in keyof R]: Value } {
+  return Object.keys(declarations).every(name => Object.hasOwn(registry, name))
+}
+
+function compiledEntry(name: string, entry: GraphEntryDeclaration): GraphOverlayDeclaration<never> {
+  const value = compiledType(entry.value, `Overlay ${name}`)
+  return 'shared' in entry
+    ? { shared: true, value }
+    : {
+        subject: entry.subject,
+        repeatable: entry.repeatable,
+        value,
+        ...(entry.written === undefined ? {} : { written: entry.written }),
+      }
+}
+
+const compiledTypes = new WeakMap<GraphTypeDeclaration, GraphValueType>()
+
+function compiledType(type: GraphTypeDeclaration, where: string): GraphValueType {
+  let compiled = compiledTypes.get(type)
+  if (!compiled) {
+    compiled = compileType(type, where)
+    compiledTypes.set(type, compiled)
+  }
+  return compiled
+}
+
+function compileType(type: GraphTypeDeclaration, where: string): GraphValueType {
+  switch (type.type) {
+    case 'string':
+    case 'hex':
+    case 'natural':
+    case 'true':
+    case 'boolean':
+    case 'json':
+      return { type: type.type }
+    case 'enum':
+      return { type: 'enum', values: [...type.values] }
+    case 'map':
+      return { type: 'map', values: compiledType(type.values, where) }
+    case 'list':
+      return { type: 'list', items: compiledType(type.items, where) }
+    case 'ref':
+    case 'shared':
+      return { type: type.type, name: type.name, value: compiledType(type.value, where) }
+    case 'union': {
+      const alternatives = Object.entries(type.alternatives).sort(([x], [y]) => compareCodeUnits(x, y))
+      if (alternatives.length < 2) {
+        throw new Error(`${where} has a union of fewer than two alternatives`)
+      }
+      return {
+        type: 'union',
+        alternatives: new Map(
+          alternatives.map(([name, alternative]) => {
+            const character = graphNameBreak(name)
+            if (character) {
+              throw new Error(`${where} has a ${character} in alternative ${name}`)
+            }
+            return [name, compiledType(alternative, where)]
+          }),
+        ),
+      }
+    }
+    case 'object': {
+      const required = [...(type.required ?? [])]
+      const missing = required.find(name => !Object.hasOwn(type.properties, name))
+      if (missing !== undefined) {
+        throw new Error(`${where} requires member ${missing}, which its object does not have`)
+      }
+      return {
+        type: 'object',
+        properties: new Map(
+          Object.entries(type.properties).map(([name, property]) => [name, compiledType(property, where)]),
+        ),
+        required,
+      }
+    }
+  }
+}
+
 /**
  * Refuses a registry with a `/` or `#` in a name, a name that is not I-JSON,
  * a single-valued overlay whose value is a union, a union whose alternatives
- * are not in code-unit order, or a shared type it does not register as that
- * type.
+ * are not in code-unit order, a shared type it does not register as that
+ * type, or a value type giving one type name two types.
  */
-export function defineGraphOverlayRegistry<Values>(
-  registry: GraphOverlayRegistry<Values>,
-): GraphOverlayRegistry<Values> {
+export function checkGraphOverlayRegistry<Values>(registry: GraphOverlayRegistry<Values>): void {
   for (const name of graphOverlayNames(registry)) {
     refuseDeclaredName(name, 'Overlay')
     refuseNonIJsonString(name)
@@ -192,66 +306,32 @@ export function defineGraphOverlayRegistry<Values>(
     if (!isGraphSharedSpec(spec) && !spec.repeatable && isGraphUnion(spec.value)) {
       throw new Error(`Overlay ${name} has a union for its value, which no record of its own holds`)
     }
-    const named = namedTypes(spec.value, true)
+    const named = namedTypes(spec.value, true, `Overlay ${name}`)
     for (const type of named.keys()) {
       refuseDeclaredName(type, `Overlay ${name} names type`)
     }
-    if (![spec.value, ...named.values()].every(unionsInOrder)) {
+    if (![spec.value, ...[...named.values()].map(type => type.value)].every(unionsInOrder)) {
       throw new Error(`Overlay ${name} has a union whose alternatives are not in code-unit order`)
     }
-    for (const [shared, type] of graphSharedTypes(spec.value)) {
-      if (!sameGraphValueType(graphReferencedSpec(registry, name, shared).value, type)) {
+    for (const [shared, type] of namedTypes(spec.value, false, `Overlay ${name}`)) {
+      if (!sameGraphValueType(graphReferencedSpec(registry, name, shared).value, type.value)) {
         throw new Error(`Overlay ${name} gives shared type ${shared} another type`)
       }
     }
   }
-  return registry
 }
 
-export type MicroSBOMOverlaySpec<Value> = GraphOverlaySpec<Value> & {
-  readonly subject: MicroSBOMSubjectKind
+export type MicroSBOMRegistryDeclaration = GraphRegistryDeclaration<MicroSBOMSubjectKind>
+
+/** As `defineGraphOverlayRegistry`, each overlay of a micro-SBOM subject kind. */
+export function defineMicroSBOMRegistry<const R extends MicroSBOMRegistryDeclaration>(
+  declarations: R,
+): GraphOverlayRegistry<GraphRegistryValues<R>> {
+  return defineGraphOverlayRegistry(declarations)
 }
 
-export type MicroSBOMSharedSpec<Value> = GraphSharedSpec<Value>
-
-export type MicroSBOMSpec<Value> =
-  | MicroSBOMOverlaySpec<Value>
-  | MicroSBOMSharedSpec<Value>
-
-export type MicroSBOMRegistry<Values> = {
-  readonly [Name in keyof Values]: MicroSBOMSpec<Values[Name]>
-}
-
-export function defineMicroSBOMRegistry<Values>(
-  registry: MicroSBOMRegistry<Values>,
-): MicroSBOMRegistry<Values> {
-  defineGraphOverlayRegistry(registry)
-  return registry
-}
-
-export const MICRO_SBOM_OVERLAYS: MicroSBOMRegistry<MicroSBOMOverlayValues> =
-  defineMicroSBOMRegistry(MICRO_SBOM_OVERLAY_SPECS)
-
-export function microSBOMScopedSpec<Values, Name extends keyof Values & string>(
-  registry: MicroSBOMRegistry<Values>,
-  name: Name,
-): MicroSBOMOverlaySpec<Values[Name]> {
-  const spec = registry[name]
-  if (isGraphSharedSpec(spec)) {
-    throw new Error(`Overlay ${name} is a shared type, not an overlay of subjects`)
-  }
-  return spec
-}
-
-export const isMicroSBOMSharedSpec: <Value>(
-  spec: MicroSBOMSpec<Value>,
-) => spec is MicroSBOMSharedSpec<Value> = isGraphSharedSpec
-
-export const microSBOMReferencedSpec: <Values>(
-  registry: MicroSBOMRegistry<Values>,
-  name: string,
-  references: string,
-) => MicroSBOMSharedSpec<unknown> = graphReferencedSpec
+export const MICRO_SBOM_OVERLAYS: GraphOverlayRegistry<MicroSBOMOverlayValues> =
+  defineMicroSBOMRegistry(MICRO_SBOM_OVERLAY_DECLARATIONS)
 
 export type GraphOverlayName<Values> = keyof Values & string
 
@@ -275,14 +355,3 @@ export function graphOverlaySpecs<Values>(
 ): [string, GraphOverlayDeclaration<unknown>][] {
   return graphOverlayNames(registry).map(name => [name, registry[name]])
 }
-
-export type MicroSBOMOverlayName<Values> = GraphOverlayName<Values>
-
-export const isMicroSBOMOverlayName: <Values>(
-  registry: MicroSBOMRegistry<Values>,
-  name: string,
-) => name is MicroSBOMOverlayName<Values> = isGraphOverlayName
-
-export const microSBOMOverlayNames: <Values>(
-  registry: MicroSBOMRegistry<Values>,
-) => MicroSBOMOverlayName<Values>[] = graphOverlayNames

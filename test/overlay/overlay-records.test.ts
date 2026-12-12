@@ -5,9 +5,10 @@ import { canonicalJson } from '../../src/util/canonical-json.js'
 import { xxh32 } from '../../src/util/xxh32.js'
 import { isObject } from '../../src/format/document.js'
 import {
-  MICRO_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
+import { graphTypeDeclaration } from '../../src/overlay/overlay-type-declarations.js'
 import {
   GRAPH_ITEM_FLOOR,
   graphChunkSpot,
@@ -20,53 +21,32 @@ import { validateMicroSBOM } from '../../src/format/validate.js'
 import { app, dep, identity, newStore, pkg } from '../helpers/test-utils.js'
 import { declaredDocument } from '../helpers/test-declarations.js'
 
-import type { GraphValueType } from '../../src/graph/graph-spec.js'
-import type { GraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
-import type { MicroSBOMOverlayValues } from '../../src/overlay/overlay-registry.js'
+import type { GraphOverlayValues } from '../../src/overlay/overlay-registry.js'
 import type { MicroSBOM } from '../../src/format/document.js'
 
-type Link = { url: string }
-type Advisory = {
-  id: string
-  aliases?: readonly string[]
-  links?: readonly Link[]
-}
-
-const LINK: GraphValueType = {
-  type: 'shared',
-  name: 'example.link',
-  value: {
-    type: 'object',
-    properties: new Map([['url', { type: 'string' }]]),
-    required: ['url'],
-  },
-}
-const ADVISORY_VALUE: GraphValueType = {
+const LINK_VALUE = graphTypeDeclaration({
   type: 'object',
-  properties: new Map<string, GraphValueType>([
-    ['id', { type: 'string' }],
-    ['aliases', { type: 'list', items: { type: 'string' } }],
-    ['links', { type: 'list', items: LINK }],
-  ]),
+  properties: { url: { type: 'string' } },
+  required: ['url'],
+})
+const LINK = graphTypeDeclaration({ type: 'shared', name: 'example.link', value: LINK_VALUE })
+const ADVISORY_VALUE = graphTypeDeclaration({
+  type: 'object',
+  properties: {
+    id: { type: 'string' },
+    aliases: { type: 'list', items: { type: 'string' } },
+    links: { type: 'list', items: LINK },
+  },
   required: ['id'],
-}
-const ADVISORY: GraphValueType = {
-  type: 'shared',
-  name: 'example.advisory',
-  value: ADVISORY_VALUE,
-}
+})
+const ADVISORY = graphTypeDeclaration({ type: 'shared', name: 'example.advisory', value: ADVISORY_VALUE })
 
-type Values = MicroSBOMOverlayValues & {
-  'example.link': Link
-  'example.advisory': Advisory
-  'example.affects': Advisory
-  'example.lines': readonly number[]
-  'example.rank': number
-}
+type Values = GraphOverlayValues<typeof REGISTRY>
+type Advisory = Values['example.advisory']
 
-const REGISTRY: GraphOverlayRegistry<Values> = defineGraphOverlayRegistry<Values>({
-  ...MICRO_SBOM_OVERLAYS,
-  'example.link': { shared: true, value: LINK.value },
+const REGISTRY = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  'example.link': { shared: true, value: LINK_VALUE },
   'example.advisory': { shared: true, value: ADVISORY_VALUE },
   'example.affects': {
     subject: 'package',

@@ -1,87 +1,61 @@
 // Generated from test-atlas-overlays.json by `pnpm run generate`.
 
-import {
-  compileOverlaySet,
-  graphOverlayType,
-  graphSharedType,
-} from '../../src/graph/graph-spec.js'
-import { ATLAS_SUBJECT_KINDS } from './test-atlas.generated.js'
-import json from './test-atlas-overlays.json' with { type: 'json' }
+import { graphRegistryDeclaration, graphTypeDeclaration } from '../../src/overlay/overlay-type-declarations.js'
 
-import type { GraphSharedSpec, GraphOverlaySpec } from '../../src/overlay/overlay-registry.js'
+import type { GraphDeclaredValue, GraphRegistryValues } from '../../src/overlay/overlay-type-declarations.js'
 
-export type AtlasSeason =
-  | 'summer'
-  | 'winter'
+const ATLAS_SEASON = graphTypeDeclaration({ type: 'enum', values: ['summer', 'winter'] })
 
-export const ATLAS_SEASON_VALUES: readonly AtlasSeason[] = [
-  'summer',
-  'winter',
-]
+export type AtlasSeason = GraphDeclaredValue<typeof ATLAS_SEASON>
 
-export type AtlasLandmark = { name: string; tags?: readonly (string)[] }
+export const ATLAS_SEASON_VALUES = ATLAS_SEASON.values
 
-export type AtlasOverlayValues = {
-  'atlas.scenic': true
-  'atlas.toll': number
-  'atlas.open': AtlasSeason
-  'atlas.closed': true
-  'atlas.landmarks': AtlasLandmark
-  landmark: AtlasLandmark
-}
+const ATLAS_LANDMARK = graphTypeDeclaration({
+  type: 'object',
+  properties: {
+    name: { type: 'string' },
+    tags: { type: 'list', items: { type: 'string' } },
+  },
+  required: ['name'],
+})
 
-const SET = compileOverlaySet(json, ATLAS_SUBJECT_KINDS)
+export type AtlasLandmark = GraphDeclaredValue<typeof ATLAS_LANDMARK>
 
-export const ATLAS_OVERLAY_SPECS: {
-  readonly 'atlas.scenic': GraphOverlaySpec<AtlasOverlayValues['atlas.scenic']> & {
-    readonly subject: 'route'
-  }
-  readonly 'atlas.toll': GraphOverlaySpec<AtlasOverlayValues['atlas.toll']> & {
-    readonly subject: 'leg'
-  }
-  readonly 'atlas.open': GraphOverlaySpec<AtlasOverlayValues['atlas.open']> & {
-    readonly subject: 'region'
-  }
-  readonly 'atlas.closed': GraphOverlaySpec<AtlasOverlayValues['atlas.closed']> & {
-    readonly subject: 'place'
-  }
-  readonly 'atlas.landmarks': GraphOverlaySpec<AtlasOverlayValues['atlas.landmarks']> & {
-    readonly subject: 'place'
-  }
-  readonly landmark: GraphSharedSpec<AtlasOverlayValues['landmark']>
-} = {
+export const ATLAS_OVERLAY_DECLARATIONS = graphRegistryDeclaration({
   'atlas.scenic': {
     subject: 'route',
     repeatable: false,
     written: true,
-    value: graphOverlayType(SET, 'atlas.scenic'),
+    value: { type: 'true' },
   },
   'atlas.toll': {
     subject: 'leg',
     repeatable: false,
     written: true,
-    value: graphOverlayType(SET, 'atlas.toll'),
+    value: { type: 'natural' },
   },
   'atlas.open': {
     subject: 'region',
     repeatable: true,
     written: true,
-    value: graphOverlayType(SET, 'atlas.open'),
+    value: { type: 'ref', name: 'season', value: ATLAS_SEASON },
   },
   'atlas.closed': {
     subject: 'place',
     repeatable: false,
     written: true,
-    value: graphOverlayType(SET, 'atlas.closed'),
+    value: { type: 'true' },
   },
   'atlas.landmarks': {
     subject: 'place',
     repeatable: true,
     written: true,
-    value: graphOverlayType(SET, 'atlas.landmarks'),
+    value: { type: 'shared', name: 'landmark', value: ATLAS_LANDMARK },
   },
   landmark: {
     shared: true,
-    value: graphSharedType(SET, 'landmark'),
+    value: ATLAS_LANDMARK,
   },
-}
+})
+
+export type AtlasOverlayValues = GraphRegistryValues<typeof ATLAS_OVERLAY_DECLARATIONS>

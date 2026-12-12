@@ -32,9 +32,7 @@ describe('the generated files', () => {
         {
           prefix: 'MicroSBOM',
           values: 'MicroSBOMOverlayValues',
-          specs: 'MICRO_SBOM_OVERLAY_SPECS',
-          subjectKinds: 'MICRO_SBOM_SUBJECT_KINDS',
-          subjectKindsFrom: '../format/micro-sbom.generated.js',
+          declarations: 'MICRO_SBOM_OVERLAY_DECLARATIONS',
           folder: 'overlay',
         },
       ),
@@ -49,9 +47,7 @@ describe('the generated files', () => {
         {
           prefix: '',
           values: 'SocketOverlayValues',
-          specs: 'SOCKET_OVERLAY_SPECS',
-          subjectKinds: 'MICRO_SBOM_SUBJECT_KINDS',
-          subjectKindsFrom: '../format/micro-sbom.generated.js',
+          declarations: 'SOCKET_OVERLAY_DECLARATIONS',
           folder: 'socket',
         },
       ),
@@ -66,9 +62,7 @@ describe('the generated files', () => {
         {
           prefix: 'CycloneDX',
           values: 'CycloneDXOverlayValues',
-          specs: 'CYCLONEDX_OVERLAY_SPECS',
-          subjectKinds: 'MICRO_SBOM_SUBJECT_KINDS',
-          subjectKindsFrom: '../format/micro-sbom.generated.js',
+          declarations: 'CYCLONEDX_OVERLAY_DECLARATIONS',
           folder: 'cyclonedx',
         },
       ),
@@ -83,9 +77,7 @@ describe('the generated files', () => {
         {
           prefix: 'SPDX',
           values: 'SPDXOverlayValues',
-          specs: 'SPDX_OVERLAY_SPECS',
-          subjectKinds: 'MICRO_SBOM_SUBJECT_KINDS',
-          subjectKindsFrom: '../format/micro-sbom.generated.js',
+          declarations: 'SPDX_OVERLAY_DECLARATIONS',
           folder: 'spdx',
         },
       ),
@@ -112,12 +104,28 @@ describe('the generated files', () => {
         {
           prefix: 'Atlas',
           values: 'AtlasOverlayValues',
-          specs: 'ATLAS_OVERLAY_SPECS',
-          subjectKinds: 'ATLAS_SUBJECT_KINDS',
-          subjectKindsFrom: './test-atlas.generated.js',
+          declarations: 'ATLAS_OVERLAY_DECLARATIONS',
           folder: '../test/helpers',
         },
       ),
     ).toMatchFileSnapshot('../helpers/test-atlas-overlays.generated.ts')
+  })
+
+  it('keep a member named __proto__ a member', () => {
+    const set = compileOverlaySet(
+      {
+        overlays: [
+          {
+            name: 'example.x',
+            subject: 'package',
+            repeatable: false,
+            value: { type: 'object', properties: { ['__proto__']: { type: 'string' } } },
+          },
+        ],
+      },
+      SUBJECTS,
+    )
+    const names = { prefix: 'Example', values: 'ExampleOverlayValues', declarations: 'EXAMPLE_OVERLAY_DECLARATIONS', folder: '../example' }
+    expect(overlayTypesSource(set, 'example.json', names)).toContain(`['__proto__']: { type: 'string' }`)
   })
 })

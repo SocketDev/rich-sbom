@@ -23,9 +23,7 @@ export type GraphTypeNames = {
 export type OverlayTypeNames = {
   readonly prefix: string
   readonly values: string
-  readonly specs: string
-  readonly subjectKinds: string
-  readonly subjectKindsFrom: string
+  readonly declarations: string
   readonly folder: string
 }
 
@@ -50,6 +48,11 @@ function quoted(value: string): string {
 
 function key(name: string): string {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : quoted(name)
+}
+
+// `__proto__:` in an object literal sets the prototype; a computed key makes it a member.
+function literalKey(name: string): string {
+  return name === '__proto__' ? `[${quoted(name)}]` : key(name)
 }
 
 function access(name: string): string {
@@ -416,166 +419,114 @@ export function graphTypesSource(
   return parts.join('\n')
 }
 
-function valueTypeSource(
-  type: GraphValueType,
-  prefix: string,
-  top = false,
-): string {
+function declarationSource(type: GraphValueType, constantOf: (name: string) => string, indent: string): string {
+  const inner = `${indent}  `
+  const members = (entries: Iterable<readonly [string, GraphValueType]>) =>
+    `{\n${[...entries].map(([name, member]) => `${inner}  ${literalKey(name)}: ${declarationSource(member, constantOf, `${inner}  `)},\n`).join('')}${inner}}`
   switch (type.type) {
     case 'ref':
     case 'shared':
-      return `${prefix}${pascal(type.name)}`
-    case 'string':
-    case 'hex':
-      return 'string'
-    case 'natural':
-      return 'number'
-    case 'true':
-      return 'true'
-    case 'boolean':
-      return 'boolean'
+      return `{ type: ${quoted(type.type)}, name: ${quoted(type.name)}, value: ${constantOf(type.name)} }`
     case 'enum':
-      return top
-        ? union(type.values.map(quoted))
-        : type.values.map(quoted).join(' | ')
+      return `{ type: 'enum', values: [${type.values.map(quoted).join(', ')}] }`
     case 'map':
-      return `Readonly<Record<string, ${valueTypeSource(type.values, prefix)}>>`
+      return `{ type: 'map', values: ${declarationSource(type.values, constantOf, indent)} }`
     case 'list':
-      return `readonly (${valueTypeSource(type.items, prefix)})[]`
-    case 'json':
-      return 'JsonValue'
+      return `{ type: 'list', items: ${declarationSource(type.items, constantOf, indent)} }`
     case 'union':
-      return [
-        ...new Set(
-          [...type.alternatives.values()].map(alternative =>
-            valueTypeSource(alternative, prefix),
-          ),
-        ),
-      ].join(' | ')
-    case 'object': {
-      const fields = [...type.properties].map(
-        ([name, property]) =>
-          `${key(name)}${type.required.includes(name) ? '' : '?'}: ${valueTypeSource(property, prefix)}`,
-      )
-      return inlineObject(fields)
-    }
+      return `{\n${inner}type: 'union',\n${inner}alternatives: ${members(type.alternatives)},\n${indent}}`
+    case 'object':
+      return `{\n${inner}type: 'object',\n${inner}properties: ${members(type.properties)},\n${type.required.length ? `${inner}required: [${type.required.map(quoted).join(', ')}],\n` : ''}${indent}}`
+    default:
+      return `{ type: ${quoted(type.type)} }`
   }
 }
 
-/** The value types and typed registry entries of an overlay set. */
+function inUseOrder(set: GraphOverlaySet): GraphOverlaySet['types'] {
+  const byName = new Map(set.types.map(type => [type.name, type]))
+  const ordered: GraphOverlaySet['types'][number][] = []
+  const placed = new Set<string>()
+  const place = (type: GraphValueType) => {
+    switch (type.type) {
+      case 'ref':
+      case 'shared': {
+        const named = byName.get(type.name)
+        if (named && !placed.has(named.name)) {
+          placed.add(named.name)
+          place(named.value)
+          ordered.push(named)
+        }
+        break
+      }
+      case 'map':
+        place(type.values)
+        break
+      case 'list':
+        place(type.items)
+        break
+      case 'union':
+        type.alternatives.forEach(place)
+        break
+      case 'object':
+        type.properties.forEach(place)
+        break
+    }
+  }
+  for (const type of set.types) {
+    place({ type: 'ref', name: type.name, value: type.value })
+  }
+  return ordered
+}
+
+/** An overlay set's registry declaration and the value types it declares. */
 export function overlayTypesSource(
   set: GraphOverlaySet,
   source: string,
   names: OverlayTypeNames,
 ): string {
-  const { prefix, values, specs } = names
+  const { prefix, values, declarations } = names
+  const registryModule = moduleFrom(names.folder, 'overlay', 'overlay-type-declarations')
+  const types = inUseOrder(set)
+  const constantOf = (name: string) => constant(prefix + pascal(name))
   const parts: string[] = [
     header(source),
     [
-      importList(
-        ['compileOverlaySet', 'graphOverlayType', ...(set.shared.length ? ['graphSharedType'] : [])],
-        moduleFrom(names.folder, 'graph', 'graph-spec'),
-      ),
-      `import { ${names.subjectKinds} } from '${names.subjectKindsFrom}'`,
-      `import json from './${source}' with { type: 'json' }`,
+      `import { ${types.length ? 'graphRegistryDeclaration, graphTypeDeclaration' : 'graphRegistryDeclaration'} } from '${registryModule}'`,
       '',
-      `import type { ${set.shared.length ? 'GraphSharedSpec, ' : ''}GraphOverlaySpec } from '${moduleFrom(names.folder, 'overlay', 'overlay-registry')}'`,
-      ...(usesJson(set)
-        ? [`import type { JsonValue } from '${moduleFrom(names.folder, 'util', 'canonical-json')}'`]
-        : []),
+      `import type { ${types.length ? 'GraphDeclaredValue, GraphRegistryValues' : 'GraphRegistryValues'} } from '${registryModule}'`,
       '',
     ].join('\n'),
   ]
-  for (const type of set.types) {
+  for (const type of types) {
+    const name = constantOf(type.name)
     const comment = type.description ? `// ${type.description}\n` : ''
     parts.push(
-      `${comment}export type ${prefix}${pascal(type.name)} =${spaced(valueTypeSource(type.value, prefix, true))}\n`,
+      `const ${name} = graphTypeDeclaration(${declarationSource(type.value, constantOf, '')})\n`,
+      `${comment}export type ${prefix}${pascal(type.name)} = GraphDeclaredValue<typeof ${name}>\n`,
     )
     if (type.value.type === 'enum') {
-      parts.push(
-        `export const ${constant(prefix + pascal(type.name))}_VALUES: readonly ${prefix}${pascal(type.name)}[] = [\n${type.value.values.map(value => `  ${quoted(value)},\n`).join('')}]\n`,
-      )
+      parts.push(`export const ${name}_VALUES = ${name}.values\n`)
     }
   }
-  const fields = [
-    ...set.overlays.map(
-      overlay =>
-        `${key(overlay.name)}: ${valueTypeSource(overlay.value, prefix)}`,
+  const entries = [
+    ...set.overlays.map(overlay =>
+      [
+        `  ${literalKey(overlay.name)}: {`,
+        `    subject: ${quoted(overlay.subject)},`,
+        `    repeatable: ${overlay.repeatable},`,
+        `    written: ${overlay.written},`,
+        `    value: ${declarationSource(overlay.value, constantOf, '    ')},`,
+        '  },',
+        '',
+      ].join('\n'),
     ),
-    ...set.shared.map(name => `${key(name)}: ${prefix}${pascal(name)}`),
-  ]
-  parts.push(`export type ${values} = ${objectType(fields, '')}\n`)
-  parts.push(`const SET = compileOverlaySet(json, ${names.subjectKinds})\n`)
-  const typed = [
-    ...set.overlays.map(
-      overlay =>
-        `  readonly ${key(overlay.name)}: GraphOverlaySpec<${values}[${quoted(overlay.name)}]> & {\n    readonly subject: ${quoted(overlay.subject)}\n  }\n`,
-    ),
-    ...set.shared.map(
-      name =>
-        `  readonly ${key(name)}: GraphSharedSpec<${values}[${quoted(name)}]>\n`,
+    ...set.shared.map(name =>
+      [`  ${literalKey(name)}: {`, '    shared: true,', `    value: ${constantOf(name)},`, '  },', ''].join('\n'),
     ),
   ]
-  const entries = set.overlays.map(overlay =>
-    [
-      `  ${key(overlay.name)}: {`,
-      `    subject: ${quoted(overlay.subject)},`,
-      `    repeatable: ${overlay.repeatable},`,
-      `    written: ${overlay.written},`,
-      `    value: graphOverlayType(SET, ${quoted(overlay.name)}),`,
-      '  },',
-      '',
-    ].join('\n'),
-  )
-  const shared = set.shared.map(name =>
-    [
-      `  ${key(name)}: {`,
-      '    shared: true,',
-      `    value: graphSharedType(SET, ${quoted(name)}),`,
-      '  },',
-      '',
-    ].join('\n'),
-  )
   parts.push(
-    `export const ${specs}: {\n${typed.join('')}} = {\n${[...entries, ...shared].join('')}}\n`,
+    `export const ${declarations} = graphRegistryDeclaration({\n${entries.join('')}})\n`,
+    `export type ${values} = GraphRegistryValues<typeof ${declarations}>\n`,
   )
   return parts.join('\n')
 }
-
-function importList(names: readonly string[], from: string): string {
-  const line = `import { ${names.join(', ')} } from '${from}'`
-  return line.length <= 80
-    ? line
-    : `import {\n${names.map(name => `  ${name},\n`).join('')}} from '${from}'`
-}
-
-function usesJson(set: GraphOverlaySet): boolean {
-  const pending = [
-    ...set.types.map(({ value }) => value),
-    ...set.overlays.map(({ value }) => value),
-  ]
-  for (let type = pending.pop(); type; type = pending.pop()) {
-    switch (type.type) {
-      case 'json':
-        return true
-      case 'map':
-        pending.push(type.values)
-        break
-      case 'list':
-        pending.push(type.items)
-        break
-      case 'object':
-        pending.push(...type.properties.values())
-        break
-      case 'union':
-        pending.push(...type.alternatives.values())
-        break
-    }
-  }
-  return false
-}
-
-function spaced(source: string): string {
-  return source.startsWith('\n') ? source : ` ${source}`
-}
-

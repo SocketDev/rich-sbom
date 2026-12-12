@@ -4,6 +4,7 @@ import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import { isJsonObject } from '../../src/util/canonical-json.js'
 import {
   MICRO_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
 import { GraphBudgetError } from '../../src/graph/graph-errors.js'
@@ -31,30 +32,28 @@ import {
 } from '../helpers/test-utils.js'
 import { CycloneDXError, parseCycloneDX } from '../../src/cyclonedx/cyclonedx-bom.js'
 import { exportCycloneDX, projectCycloneDX } from '../../src/cyclonedx/cyclonedx-export.js'
-import { CYCLONEDX_OVERLAYS } from '../../src/cyclonedx/cyclonedx-overlays.js'
+import { CYCLONEDX_OVERLAY_DECLARATIONS } from '../../src/cyclonedx/cyclonedx-overlays.js'
 import { addCycloneDX } from '../../src/cyclonedx/cyclonedx-read.js'
 import { writeCycloneDX } from '../../src/cyclonedx/cyclonedx-write.js'
 
-import type { MicroSBOMOverlayValues } from '../../src/overlay/overlay-registry.js'
+import type { GraphOverlayValues } from '../../src/overlay/overlay-registry.js'
 import type { MicroSBOMLoadOptions } from '../../src/overlay/overlay.js'
 import type { ReadBack, ReferenceComponent, ReferenceProjection } from '../helpers/test-export-reference.js'
 import type { JsonValue } from '../../src/util/canonical-json.js'
 import type { CycloneDXJsonObject } from '../../src/cyclonedx/cyclonedx-bom.js'
 import type { CycloneDXComponentsOf } from '../../src/cyclonedx/cyclonedx-export.js'
-import type { CycloneDXOverlayValues } from '../../src/cyclonedx/cyclonedx-overlays.js'
 
-type Values = MicroSBOMOverlayValues & CycloneDXOverlayValues
+type Values = GraphOverlayValues<typeof REGISTRY>
 
-const REGISTRY = defineGraphOverlayRegistry<Values>({
-  ...MICRO_SBOM_OVERLAYS,
-  ...CYCLONEDX_OVERLAYS,
+const REGISTRY = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...CYCLONEDX_OVERLAY_DECLARATIONS,
 })
 
 const FIELDS: CycloneDXComponentsOf = {
   package: ({ id }) => ({ type: 'library', name: id }),
   member: ({ key }) => ({ type: 'application', name: key }),
 }
-
 
 async function loaded(doc: unknown, options: MicroSBOMLoadOptions = {}) {
   return MicroSBOMOverlays.load(microSBOMOf(JSON.parse(JSON.stringify(doc))), identity, REGISTRY, options)

@@ -4,7 +4,7 @@ import { microSBOMMacrograph } from '../../src/format/macrograph.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import {
-  MICRO_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
 import { MicroSBOMStore } from '../../src/store/store.js'
@@ -17,7 +17,7 @@ import {
   SPDX_ROOT_UNKNOWN,
   reorderedSPDX,
 } from '../helpers/test-spdx.js'
-import { SPDX_OVERLAYS } from '../../src/spdx/spdx-overlays.js'
+import { SPDX_OVERLAY_DECLARATIONS } from '../../src/spdx/spdx-overlays.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../../src/overlay/overlay-records.js'
 import { nestedObjectText } from '../helpers/test-utils.js'
 import { spdxRun } from '../../src/spdx/spdx-equivalence.js'
@@ -25,14 +25,13 @@ import { addSPDX } from '../../src/spdx/spdx-read.js'
 
 import type { MicroSBOMListFlags } from '../../src/format/document.js'
 import type { MicroSBOMMacrographWorkspace } from '../../src/format/macrograph.js'
-import type { MicroSBOMOverlayValues } from '../../src/overlay/overlay-registry.js'
-import type { SPDXOverlayValues } from '../../src/spdx/spdx-overlays.js'
+import type { GraphOverlayValues } from '../../src/overlay/overlay-registry.js'
 
-type Values = MicroSBOMOverlayValues & SPDXOverlayValues
+type Values = GraphOverlayValues<typeof REGISTRY>
 
-const REGISTRY = defineGraphOverlayRegistry<Values>({
-  ...MICRO_SBOM_OVERLAYS,
-  ...SPDX_OVERLAYS,
+const REGISTRY = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...SPDX_OVERLAY_DECLARATIONS,
 })
 
 function emptyOverlays() {

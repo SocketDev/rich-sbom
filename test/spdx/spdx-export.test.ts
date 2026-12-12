@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
-import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
+import { MICRO_SBOM_OVERLAYS, MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 import { MicroSBOMStore } from '../../src/store/store.js'
 import {
   EXPORT_EXAMPLES,
@@ -15,20 +15,19 @@ import { spdx23Errors } from '../helpers/test-spdx-schema.js'
 import { dep, identity, microSBOMOf, newStore, pkg, reactor, unresolvedDep } from '../helpers/test-utils.js'
 import { isJsonObject } from '../../src/util/canonical-json.js'
 import { exportSPDX, projectSPDX } from '../../src/spdx/spdx-export.js'
-import { SPDX_OVERLAYS } from '../../src/spdx/spdx-overlays.js'
+import { SPDX_OVERLAY_DECLARATIONS } from '../../src/spdx/spdx-overlays.js'
 import { addSPDX, spdxPackageId } from '../../src/spdx/spdx-read.js'
 import { writeSPDX } from '../../src/spdx/spdx-write.js'
 
-import type { MicroSBOMOverlayValues } from '../../src/overlay/overlay-registry.js'
+import type { GraphOverlayValues } from '../../src/overlay/overlay-registry.js'
 import type { ReadBack, ReferenceComponent, ReferenceProjection } from '../helpers/test-export-reference.js'
 import type { JsonValue } from '../../src/util/canonical-json.js'
 import type { SPDXJsonObject, SPDXRule } from '../../src/spdx/spdx-document.js'
 import type { SPDXElementsOf } from '../../src/spdx/spdx-export.js'
-import type { SPDXOverlayValues } from '../../src/spdx/spdx-overlays.js'
 
-type Values = MicroSBOMOverlayValues & SPDXOverlayValues
+type Values = GraphOverlayValues<typeof REGISTRY>
 
-const REGISTRY = defineGraphOverlayRegistry<Values>({ ...MICRO_SBOM_OVERLAYS, ...SPDX_OVERLAYS })
+const REGISTRY = defineGraphOverlayRegistry({ ...MICRO_SBOM_OVERLAY_DECLARATIONS, ...SPDX_OVERLAY_DECLARATIONS })
 
 // SPDXIDs by the order the host is asked, so the test needs no id syntax.
 function elements(): SPDXElementsOf {
@@ -137,7 +136,6 @@ async function checked(doc: unknown): Promise<SPDXJsonObject[]> {
   }
   return docs
 }
-
 
 describe('exportSPDX', () => {
   for (const [name, build] of Object.entries(EXPORT_EXAMPLES)) {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
-import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
+import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import {
   FAILUREACCESS,
@@ -16,7 +16,6 @@ import { declaredDocument } from '../helpers/test-declarations.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
 import { GraphBudgetError, GraphTextError } from '../../src/graph/graph-errors.js'
 
-import type { GraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 import type { MicroSBOMRule } from '../../src/format/validate.js'
 
 type Doc = { [member: string]: unknown }
@@ -373,9 +372,7 @@ function withBlock(doc: Doc, key: string, records: readonly unknown[]): Doc {
   return { ...doc, [key]: records }
 }
 
-type Flag = true
-
-const FLAGGED: GraphOverlayRegistry<{ flag: Flag; locations: { file: string } }> = {
+const FLAGGED = defineGraphOverlayRegistry({
   flag: {
     subject: 'group',
     repeatable: false,
@@ -384,9 +381,9 @@ const FLAGGED: GraphOverlayRegistry<{ flag: Flag; locations: { file: string } }>
   locations: {
     subject: 'member',
     repeatable: true,
-    value: { type: 'object', properties: new Map([['file', { type: 'string' }]]), required: ['file'] },
+    value: { type: 'object', properties: { file: { type: 'string' } }, required: ['file'] },
   },
-}
+})
 
 async function withOverlays(): Promise<Doc> {
   const { store } = reactor(newStore())
@@ -506,13 +503,7 @@ describe('validateMicroSBOM on overlays', () => {
   })
 })
 
-type Advisory = { id: string }
-
-const SHARED: GraphOverlayRegistry<{
-  'example.advisory': Advisory
-  'example.note': string
-  'example.affects': Advisory
-}> = {
+const SHARED = defineGraphOverlayRegistry({
   'example.advisory': {
     shared: true,
     value: { type: 'json' },
@@ -526,7 +517,7 @@ const SHARED: GraphOverlayRegistry<{
     repeatable: true,
     value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
   },
-}
+})
 
 async function withShared(ids: readonly string[] = ['EX-1', 'EX-2']): Promise<Doc> {
   const { store } = reactor(newStore())

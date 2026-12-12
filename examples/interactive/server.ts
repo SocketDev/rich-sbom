@@ -10,7 +10,7 @@ import { GraphQueryEngine, Q } from '@socketsecurity/micrograph/graph-query'
 import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/micrograph/lockfile'
 import { exportMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-export'
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { MICRO_SBOM_OVERLAYS } from '@socketsecurity/micrograph/overlay-registry'
+import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
 import { MicroSBOMStore, microSBOMNodesOf } from '@socketsecurity/micrograph/store'
 
 import type { AddressInfo } from 'node:net'
@@ -27,21 +27,18 @@ import type {
   GraphQuerySort,
 } from '@socketsecurity/micrograph/graph-query'
 import type { LockfileSubject } from '@socketsecurity/micrograph/lockfile'
-import type { GraphOverlayRegistry, MicroSBOMOverlayValues } from '@socketsecurity/micrograph/overlay-registry'
 import type { MicroSBOMNodeInput } from '@socketsecurity/micrograph/store'
 
 export const DEVELOPMENT = 'example.development'
 
-type Values = MicroSBOMOverlayValues & { 'example.development': true }
-
-export const REGISTRY: GraphOverlayRegistry<Values> = {
-  ...MICRO_SBOM_OVERLAYS,
+export const REGISTRY = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
   [DEVELOPMENT]: {
     subject: 'group',
     repeatable: false,
     value: { type: 'true' },
   },
-}
+})
 
 function at<T>(list: readonly T[], index: number): T {
   const found = list[index]

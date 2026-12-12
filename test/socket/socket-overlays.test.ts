@@ -1,23 +1,20 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  MICRO_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
 import { MicroSBOMOverlays, storeSubjectGraph } from '../../src/overlay/overlay.js'
-import { SOCKET_OVERLAYS } from '../../src/socket/socket-overlays.js'
+import { SOCKET_OVERLAYS, SOCKET_OVERLAY_DECLARATIONS } from '../../src/socket/socket-overlays.js'
 import { isGraphDeclaredValue } from '../../src/overlay/overlay-registry.js'
 import { forEachMicroSBOMSubject } from '../../src/overlay/subject-index.js'
 import { identity, newStore, reactor } from '../helpers/test-utils.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
 
-import type { MicroSBOMOverlayValues } from '../../src/overlay/overlay-registry.js'
 import type { SocketOverlayValues } from '../../src/socket/socket-overlays.js'
 import { encodedOverlays } from '../helpers/test-encoded.js'
 
-const REGISTRY = defineGraphOverlayRegistry<
-  MicroSBOMOverlayValues & SocketOverlayValues
->({ ...MICRO_SBOM_OVERLAYS, ...SOCKET_OVERLAYS })
+const REGISTRY = defineGraphOverlayRegistry({ ...MICRO_SBOM_OVERLAY_DECLARATIONS, ...SOCKET_OVERLAY_DECLARATIONS })
 
 async function withUses() {
   const { store } = reactor(newStore())

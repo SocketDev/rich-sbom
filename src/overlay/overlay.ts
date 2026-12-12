@@ -14,7 +14,7 @@ import {
   readGraphDeclarations,
 } from './overlay-declarations.js'
 import {
-  defineGraphOverlayRegistry,
+  checkGraphOverlayRegistry,
   graphOverlayNames,
   isGraphDeclaredValue,
   graphSharedTypes,
@@ -919,7 +919,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     readonly registry: GraphOverlayRegistry<Values>,
     builtIns: ReadonlyMap<string, GraphOverlayDeclaration<unknown>>,
   ) {
-    defineGraphOverlayRegistry(registry)
+    checkGraphOverlayRegistry(registry)
     this.owners = GraphOverlayOwners.of(registry, builtIns)
     this.native = this.nativeCall(
       () => new (engine().NativeHeld)(store.native, ...nativeOverlayRegistries(store.spec, registry, builtIns)),

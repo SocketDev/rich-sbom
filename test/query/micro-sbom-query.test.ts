@@ -2,22 +2,18 @@ import { describe, expect, it } from 'vitest'
 
 import { Q } from '../../src/query/graph-query.js'
 import {
-  MICRO_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import { microSBOMQueryEngine, microSBOMStoreQueryEngine } from '../../src/query/micro-sbom-query.js'
-import { SOCKET_OVERLAYS, SOCKET_UNRESOLVED_OVERLAYS } from '../../src/socket/socket-overlays.js'
+import { SOCKET_OVERLAY_DECLARATIONS, SOCKET_UNRESOLVED_OVERLAYS } from '../../src/socket/socket-overlays.js'
 import { NATIVE, documentText, subjectPaths } from '../helpers/test-query.js'
 import { answered, identity, microSBOMOf } from '../helpers/test-utils.js'
 
 import type { GraphQueryEngine } from '../../src/query/graph-query.js'
-import type { MicroSBOMOverlayValues } from '../../src/overlay/overlay-registry.js'
-import type { SocketOverlayValues } from '../../src/socket/socket-overlays.js'
 
-const REGISTRY = defineGraphOverlayRegistry<
-  MicroSBOMOverlayValues & SocketOverlayValues
->({ ...MICRO_SBOM_OVERLAYS, ...SOCKET_OVERLAYS })
+const REGISTRY = defineGraphOverlayRegistry({ ...MICRO_SBOM_OVERLAY_DECLARATIONS, ...SOCKET_OVERLAY_DECLARATIONS })
 
 // D's test group lists x; its main group reaches x through y. C lists y and
 // x; B lists D as a module.

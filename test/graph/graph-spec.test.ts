@@ -10,12 +10,17 @@ import {
   GraphSpecError,
   compileGraphSpec,
   compileOverlaySet,
-  graphOverlayType,
   graphValueCheck,
 } from '../../src/graph/graph-spec.js'
 import type { GraphOverlaySet } from '../../src/graph/graph-spec.js'
 
-const overlayCheck = (set: GraphOverlaySet, name: string) => graphValueCheck(graphOverlayType(set, name))
+function overlayCheck(set: GraphOverlaySet, name: string): (value: unknown) => boolean {
+  const overlay = set.overlays.find(candidate => candidate.name === name)
+  if (!overlay) {
+    throw new Error(`The overlay set has no overlay ${name}`)
+  }
+  return graphValueCheck(overlay.value)
+}
 
 type Lift = { readonly from: string; readonly to: string; readonly form: string; readonly slot?: number }
 
@@ -661,6 +666,7 @@ describe('an overlay set', () => {
       ['package'],
     )
     expect(overlayCheck(optional, 'y')({})).toBe(true)
+    expect(overlayCheck(optional, 'y')({ constructor: undefined })).toBe(false)
   })
 
   it('refuses a required member it has no property for', () => {
