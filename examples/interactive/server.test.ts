@@ -90,7 +90,7 @@ describe('interactive example', () => {
   const get = async (path: string): Promise<unknown> => (await fetched(path)).json()
 
   it('writes a well-formed monorepo of thousands of packages that declares its development overlay', async () => {
-    expect(await validateMicroSBOM(JSON.parse(text), REGISTRY)).toEqual([])
+    expect(await validateMicroSBOM(text, REGISTRY)).toEqual([])
     const index = indexDocument(JSON.parse(text))
     expect(index.packages.length).toBeGreaterThan(1000)
     expect(index.nodes.filter(node => node.kind === 'member').length).toBeGreaterThan(10)

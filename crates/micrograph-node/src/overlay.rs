@@ -5,9 +5,11 @@ use napi::bindgen_prelude::{AsyncTask, Buffer};
 use napi::{Env, Task};
 use napi_derive::napi;
 
-use micrograph::{DocumentOverlays, Fail, Registry, Spec, document_overlays};
+use micrograph::{
+    DocumentOverlays, Fail, Problem, Registry, Spec, ValidateOptions, document_overlays, validate,
+};
 
-use crate::{NativeSpec, failed, overlay_refused, thrown};
+use crate::{NativeProblem, NativeSpec, failed, overlay_refused, thrown};
 
 /// A registry of overlays and shared types, compiled once for a spec.
 #[napi]
@@ -168,5 +170,67 @@ pub fn document_overlays_of(
         document,
         registry,
         built_ins,
+    }))
+}
+
+#[napi(object, object_to_js = false)]
+pub struct NativeValidateOptions {
+    pub lockfile_form: bool,
+    pub item_budget: Option<f64>,
+}
+
+pub struct ValidateTask {
+    spec: Arc<Spec>,
+    document: Buffer,
+    registry: Arc<Registry>,
+    built_ins: Arc<Registry>,
+    options: ValidateOptions,
+}
+
+impl Task for ValidateTask {
+    type Output = Vec<Problem>;
+    type JsValue = Vec<NativeProblem>;
+
+    fn compute(&mut self) -> napi::Result<Vec<Problem>> {
+        match panic::catch_unwind(AssertUnwindSafe(|| {
+            validate(
+                &self.spec,
+                &self.document,
+                &self.registry,
+                self.built_ins.clone(),
+                self.options,
+            )
+            .map_err(overlay_refused)
+        })) {
+            Ok(done) => done,
+            Err(cause) => Err(failed("validator", cause)),
+        }
+    }
+
+    fn resolve(&mut self, _: Env, problems: Vec<Problem>) -> napi::Result<Vec<NativeProblem>> {
+        Ok(problems.into_iter().map(NativeProblem::from).collect())
+    }
+}
+
+/// Every rule's breaks in a document's JSON text: the spec's own, then,
+/// where those find none, its overlays' and its extensions'.
+#[napi(ts_return_type = "Promise<NativeProblem[]>")]
+pub fn validate_of(
+    spec: &NativeSpec,
+    document: Buffer,
+    registry: &NativeRegistry,
+    built_ins: &NativeRegistry,
+    options: NativeValidateOptions,
+) -> napi::Result<AsyncTask<ValidateTask>> {
+    let (registry, built_ins) = registries(&spec.spec, registry, built_ins)?;
+    Ok(AsyncTask::new(ValidateTask {
+        spec: spec.spec.clone(),
+        document,
+        registry,
+        built_ins,
+        options: ValidateOptions {
+            lockfile_form: options.lockfile_form,
+            item_budget: options.item_budget,
+        },
     }))
 }

@@ -805,7 +805,7 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   for (const { name, atlas: ofAtlas, doc, overlays, written: given } of documents) {
     const written = given ?? laidOut(ofAtlas ? ATLAS : MICRO_SBOM_SPEC, doc)
     if (!ofAtlas) {
-      const problems = await validateMicroSBOM(written, CORPUS_REGISTRIES['micro-sbom'])
+      const problems = await validateMicroSBOM(JSON.stringify(written), CORPUS_REGISTRIES['micro-sbom'])
       if (problems.length) {
         throw new Error(`Document ${name} breaks ${problems.map(problem => problem.rule).join(', ')}`)
       }

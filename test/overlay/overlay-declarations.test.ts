@@ -111,8 +111,8 @@ describe('Declared overlays', () => {
       await MicroSBOMOverlays.load(await asText(), identity, AS_NUMBER),
     )
     expect(await byNumbers.document()).toEqual(doc)
-    expect(await validateMicroSBOM(doc, AS_TEXT)).toEqual([])
-    expect(await validateMicroSBOM(doc, AS_NUMBER)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(doc), AS_TEXT)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(doc), AS_NUMBER)).toEqual([])
     const text = await MicroSBOMOverlays.load(doc, identity, AS_TEXT)
     expect(text.get('example.x', [await packageIn(text.store, GUAVA)])).toBe('one')
     const number = await MicroSBOMOverlays.load(doc, identity, AS_NUMBER)
@@ -133,7 +133,7 @@ describe('Declared overlays', () => {
     expect(declarations(doc)).toEqual(['example.x', 'example.x'])
     const read = await MicroSBOMOverlays.load(doc, identity, ON_MEMBERS)
     expect([...read.subjects('example.x')]).toHaveLength(1)
-    expect(await validateMicroSBOM(doc, ON_MEMBERS)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(doc), ON_MEMBERS)).toEqual([])
   })
 
   it('survive a host that lacks them, for a host that has them', async () => {
@@ -170,7 +170,7 @@ describe('Declared overlays', () => {
     const twice = withDeclaration({ ...doc, e: [...e.slice(0, at + 1), ...e.slice(at)] }, d =>
       d === undefined ? undefined : at + 1,
     )
-    expect((await validateMicroSBOM(twice, AS_TEXT)).map(({ rule }) => rule)).toEqual(['W8'])
+    expect((await validateMicroSBOM(JSON.stringify(twice), AS_TEXT)).map(({ rule }) => rule)).toEqual(['W8'])
   })
 
   it('refuse a record naming no declaration, a type that does not compile, and a name with #', async () => {
@@ -184,7 +184,7 @@ describe('Declared overlays', () => {
       { ...doc, e: e.map(named('example#x')), o: (doc.o ?? []).map(named('example#x')) },
     ]
     for (const each of broken) {
-      expect((await validateMicroSBOM(each, AS_TEXT)).map(({ rule }) => rule)).toEqual(['O1'])
+      expect((await validateMicroSBOM(JSON.stringify(each), AS_TEXT)).map(({ rule }) => rule)).toEqual(['O1'])
       await expect(MicroSBOMOverlays.load(each, identity, AS_TEXT)).rejects.toThrow(GraphOverlayError)
       await expect(MicroSBOMOverlays.load(each, identity, AS_TEXT)).rejects.toMatchObject({ rule: 'O1' })
     }
@@ -208,7 +208,7 @@ describe('Declared overlays', () => {
       d => (d === undefined ? undefined : d + records.length),
     )
     const detail = 'is declared, though it is a built-in'
-    expect(await validateMicroSBOM(declared, AS_TEXT)).toMatchObject([{ rule: 'O1', detail: `O1: overlay producer ${detail}` }])
+    expect(await validateMicroSBOM(JSON.stringify(declared), AS_TEXT)).toMatchObject([{ rule: 'O1', detail: `O1: overlay producer ${detail}` }])
     await expect(MicroSBOMOverlays.load(declared, identity, AS_TEXT)).rejects.toMatchObject({ rule: 'O1', overlay: 'producer', detail })
   })
 
@@ -229,9 +229,9 @@ describe('Declared overlays', () => {
     const doc = await asText()
     const late = { ...doc, c: [{ n: 'other.y', v: 'a' }] }
     const uncounted = { ...doc, o: (doc.o ?? []).map(({ u: _, ...record }) => record) }
-    expect((await validateMicroSBOM(late, AS_TEXT)).map(({ rule }) => rule)).toEqual(['W11'])
+    expect((await validateMicroSBOM(JSON.stringify(late), AS_TEXT)).map(({ rule }) => rule)).toEqual(['W11'])
     await expect(MicroSBOMOverlays.load(late, identity, AS_TEXT)).rejects.toThrow(/W11/)
-    expect((await validateMicroSBOM(uncounted, AS_TEXT)).map(({ rule }) => rule)).toEqual(['O2'])
+    expect((await validateMicroSBOM(JSON.stringify(uncounted), AS_TEXT)).map(({ rule }) => rule)).toEqual(['O2'])
     await expect(MicroSBOMOverlays.load(uncounted, identity, AS_TEXT)).rejects.toMatchObject({ rule: 'O2', detail: 'has no subject count' })
   })
 
@@ -239,7 +239,7 @@ describe('Declared overlays', () => {
     const doc = await asText()
     const { o, ...rest } = doc
     const counted = { ...rest, c: [{ n: 'other.y', v: 'a', u: 1 }], o }
-    expect(await validateMicroSBOM(counted, AS_TEXT)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(counted), AS_TEXT)).toEqual([])
     await expect(MicroSBOMOverlays.load(counted, identity, AS_TEXT)).resolves.toBeDefined()
   })
 
@@ -251,7 +251,7 @@ describe('Declared overlays', () => {
       o: (doc.o ?? []).map(record => (record.d === at ? { ...record, a: [1, 1], e: [7, 7] } : record)),
     }
     const written = new RegExp(`^O3: overlay example\\.x of declaration ${at} [^#]*$`)
-    const problems = await validateMicroSBOM(broken, AS_TEXT)
+    const problems = await validateMicroSBOM(JSON.stringify(broken), AS_TEXT)
     expect(problems.length).toBeGreaterThan(0)
     for (const { rule, detail } of problems) {
       expect(rule).toBe('O3')
@@ -276,7 +276,7 @@ describe('Declared overlays', () => {
       { ...doc, e: e.flatMap((record, position) => (position === at ? [record, { ...record, note: 'x' }] : [record])) },
       d => (d === at ? at + 1 : d),
     )
-    expect(await validateMicroSBOM(noted, AS_TEXT)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(noted), AS_TEXT)).toEqual([])
     expect(await (await MicroSBOMOverlays.load(noted, identity, AS_TEXT)).document()).toEqual(doc)
     expect(await (await MicroSBOMOverlays.load(noted, identity, MICRO_SBOM_OVERLAYS)).document()).toEqual(doc)
   })

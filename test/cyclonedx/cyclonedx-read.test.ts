@@ -243,7 +243,7 @@ describe('addCycloneDX', () => {
   it('writes documents the validator accepts, lockfile form included', async () => {
     for (const [, json] of CYCLONEDX_DOCUMENTS) {
       const { overlays } = await read(json)
-      expect(await validateMicroSBOM(await overlays.document(), REGISTRY)).toEqual([])
+      expect(await validateMicroSBOM(JSON.stringify(await overlays.document()), REGISTRY)).toEqual([])
     }
   })
 
@@ -270,7 +270,7 @@ describe('addCycloneDX', () => {
     expect(other).not.toBe(producer)
     const { producers } = await microSBOMMacrograph(overlays)
     expect(producers.map(({ source }) => source)).toEqual(['full.json', 'other.json'])
-    expect(await validateMicroSBOM(await overlays.document(), REGISTRY)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(await overlays.document()), REGISTRY)).toEqual([])
   })
 
   it('reads two BOMs with one source as two producers, named by their runs', async () => {
@@ -281,7 +281,7 @@ describe('addCycloneDX', () => {
     expect(producers.map(({ source, run }) => `${source} ${run}`).sort()).toEqual(
       [`bom.json ${cycloneDXRun(CYCLONEDX_FULL)}`, `bom.json ${cycloneDXRun(CYCLONEDX_1_5)}`].sort(),
     )
-    expect(await validateMicroSBOM(await overlays.document(), REGISTRY)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(await overlays.document()), REGISTRY)).toEqual([])
   })
 
   it('reads one BOM, or an equivalent one, as one producer', async () => {

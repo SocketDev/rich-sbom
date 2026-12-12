@@ -1100,7 +1100,7 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
   const files: Generated[] = []
   const cases: RoundTrip[] = []
   const add = async (name: string, from: CorpusFrom, registry: CorpusRegistryName, micrograph: string, macrograph: string) => {
-    const problems = await validateMicroSBOM(JSON.parse(compactDocument(micrograph)), CORPUS_REGISTRIES[registry])
+    const problems = await validateMicroSBOM(compactDocument(micrograph), CORPUS_REGISTRIES[registry])
     if (problems.length) {
       throw new Error(`Round trip ${name} breaks ${problems.map(problem => problem.rule).join(', ')}`)
     }
@@ -1124,7 +1124,7 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
 
 // An overlay case's problems in full, so each runner checks their messages.
 async function withProblems(each: ValidateCase): Promise<ValidateCase> {
-  const problems = await validateMicroSBOM(each.document, CORPUS_REGISTRIES[each.registry ?? 'micro-sbom'])
+  const problems = await validateMicroSBOM(JSON.stringify(each.document), CORPUS_REGISTRIES[each.registry ?? 'micro-sbom'])
   return {
     ...each,
     problems: problems.map(({ rule, block, at, detail }) => ({

@@ -393,18 +393,18 @@ async function readStage(meter: Meter, options: Options): Promise<void> {
 }
 
 async function validateStage(meter: Meter, options: Options): Promise<void> {
-  const parsed = await meter.phase('read and parse', async () => parseDocument(readBytes(options)))
-  const value = parsed.value
-  if (value === undefined) {
+  const bytes = await meter.phase('read bytes', async () => readBytes(options))
+  const doc = bytes.value
+  if (doc === undefined) {
     return
   }
   const problems = (found: readonly { rule: string; detail: string }[]) => ({
     detail: `${found.length} problems${found.length ? `: ${found.slice(0, 3).map(({ rule, detail }) => `${rule} ${detail}`).join('; ')}` : ''}`,
     ...(found.length ? { findings: ['the generated document breaks the spec'] } : {}),
   })
-  await meter.phase('validate (no lockfile form)', () => validateMicroSBOM(value, STRESS_REGISTRY, { lockfileForm: false }), problems)
-  await meter.phase('validate', () => validateMicroSBOM(value, STRESS_REGISTRY), problems)
-  await tightLoad(meter, 'validate, itemBudget 1000', 'itemBudget', false, () => validateMicroSBOM(value, STRESS_REGISTRY, { lockfileForm: false, itemBudget: 1000 }))
+  await meter.phase('validate (no lockfile form)', () => validateMicroSBOM(doc, STRESS_REGISTRY, { lockfileForm: false }), problems)
+  await meter.phase('validate', () => validateMicroSBOM(doc, STRESS_REGISTRY), problems)
+  await tightLoad(meter, 'validate, itemBudget 1000', 'itemBudget', false, () => validateMicroSBOM(doc, STRESS_REGISTRY, { lockfileForm: false, itemBudget: 1000 }))
 }
 
 type Measured = { run: StressRun; rssStartMb: number; peakMb: number; wallMs: number }

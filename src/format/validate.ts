@@ -1,35 +1,14 @@
 import { MICRO_SBOM_SPEC } from './document.js'
-import { graphValueBytes } from '../graph/graph-builder.js'
-import { graphLayout, graphNodePlace } from '../graph/graph-layout.js'
-import { graphCoreProblems, graphExtensionProblems } from '../graph/graph-validate.js'
-import {
-  GraphOverlayError,
-  graphItemReader,
-  graphOverlayRecords,
-  graphOverlaysAmong,
-  graphOverlayValueCheck,
-  microSBOMOverlayValues,
-  microSBOMSubjectGraph,
-} from '../overlay/overlay.js'
-import { GraphOverlayOwners } from '../overlay/overlay-declarations.js'
-import {
-  defineGraphOverlayRegistry,
-  isGraphSharedSpec,
-  isGraphOverlayName,
-} from '../overlay/overlay-registry.js'
+import { engine } from '../engine/engine.js'
+import { nativeGraphSpec } from '../graph/graph-builder.js'
+import { graphOverlayEngineError, nativeOverlayRegistries } from '../overlay/document-overlays.js'
+import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { MICRO_SBOM_BUILT_INS } from './micro-sbom-built-ins.js'
-import { GraphRecordReader, graphItemBudget } from '../overlay/overlay-records.js'
 
-import type { GraphItemReader } from '../overlay/overlay-items.js'
 import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
-import type { NativeOverlayPaths } from '../query/graph-query-native.js'
+import type { NativeProblem } from '../query/graph-query-native.js'
 
 const SPEC = MICRO_SBOM_SPEC
-
-const EXTENSION_OVERLAYS = SPEC.extensions.flatMap(({ params }) => {
-  const name = params.get('declarations')
-  return typeof name === 'string' ? [name] : []
-})
 
 const MICRO_SBOM_RULES = [
   'W0',
@@ -76,159 +55,36 @@ export type MicroSBOMValidateOptions = {
 }
 
 /**
- * Breaks of W1 or W2 are reported alone, as later rules read edges; overlays
- * are checked once the core breaks none.
+ * A document's JSON text, checked by the engine: breaks of W1 or W2 are
+ * reported alone, as later rules read edges; overlays and the lockfile form
+ * are checked once the core breaks none. Throws a `GraphTextError` for text
+ * that is not I-JSON, and a `GraphBudgetError` past `itemBudget`. The bytes
+ * must not change until it settles.
  */
 export async function validateMicroSBOM<Values>(
-  doc: unknown,
+  document: Uint8Array | string,
   registry: GraphOverlayRegistry<Values>,
   { lockfileForm = true, itemBudget }: MicroSBOMValidateOptions = {},
 ): Promise<MicroSBOMProblem[]> {
   defineGraphOverlayRegistry(registry)
-  const bytes = await graphValueBytes(doc)
-  const problems: MicroSBOMProblem[] = (await graphCoreProblems(SPEC, bytes)).map(problem => ({
-    ...problem,
-    rule: rule(problem.rule),
+  const bytes = typeof document === 'string' ? new TextEncoder().encode(document) : document
+  let problems: NativeProblem[]
+  try {
+    problems = await engine().validateOf(
+      nativeGraphSpec(SPEC),
+      bytes,
+      ...nativeOverlayRegistries(SPEC, registry, MICRO_SBOM_BUILT_INS),
+      { lockfileForm, ...(itemBudget === undefined ? {} : { itemBudget }) },
+    )
+  } catch (error) {
+    throw graphOverlayEngineError(error)
+  }
+  return problems.map(({ rule: name, block, at, detail }) => ({
+    rule: rule(name),
+    ...(block === undefined ? {} : { block }),
+    ...(at === undefined ? {} : { at }),
+    detail,
   }))
-  if (problems.length) {
-    return problems
-  }
-  const layout = graphLayout(SPEC, doc)
-  if ('rule' in layout) {
-    throw new Error(`The value breaks ${layout.rule} where its JSON text breaks none`)
-  }
-
-  const owners = GraphOverlayOwners.of(registry, MICRO_SBOM_BUILT_INS)
-  let overlays: ReturnType<typeof graphOverlayRecords>
-  try {
-    overlays = graphOverlayRecords(layout, owners)
-  } catch (error) {
-    if (!(error instanceof GraphOverlayError)) {
-      throw error
-    }
-    return [{ rule: error.rule, detail: error.message }]
-  }
-  const { declarations, scoped: scopedRecords, chunks } = overlays
-  const declarationAt = new Map<string, number>()
-  for (const [at, { exact }] of declarations) {
-    const first = declarationAt.get(exact)
-    if (first !== undefined) {
-      problems.push({
-        rule: 'W8',
-        block: SPEC.declarations.name,
-        at,
-        detail: `a declaration equal to declaration ${first}`,
-      })
-    }
-    declarationAt.set(exact, at)
-  }
-  const reader = new GraphRecordReader(chunks, itemBudget ?? graphItemBudget(doc))
-  const chunkAt = new Map<string, number>()
-  const block = SPEC.chunks.name
-  for (const [at, { name, value }] of chunks) {
-    const text = jsonText(value, reader.texts.listText)
-    if (text === undefined) {
-      problems.push({
-        rule: 'O3',
-        block,
-        at,
-        detail: `overlay ${owners.written(name)} has a chunk with no JSON value`,
-      })
-      continue
-    }
-    const key = `${name}|${text}`
-    const first = chunkAt.get(key)
-    if (first !== undefined) {
-      problems.push({
-        rule: 'W8',
-        block,
-        at,
-        detail: `a chunk equal to ${block} ${first}`,
-      })
-    }
-    chunkAt.set(key, at)
-    if (!/\/chunks?$/.test(name)) {
-      problems.push({
-        rule: 'O1',
-        block,
-        at,
-        detail: `overlay ${owners.written(name)} has a chunk that is no chunk of a list`,
-      })
-    }
-  }
-  const failed = (error: unknown) => {
-    if (!(error instanceof GraphOverlayError)) {
-      throw error
-    }
-    problems.push({ rule: error.rule, detail: owners.writtenError(error).message })
-  }
-  let items: GraphItemReader | undefined
-  try {
-    items = await graphItemReader(owners, scopedRecords, reader)
-  } catch (error) {
-    failed(error)
-  }
-  const registered = graphOverlaysAmong(owners, scopedRecords)
-  const walked = items ? await microSBOMOverlayValues(await microSBOMSubjectGraph(bytes), registered, reader, items) : []
-  let everyValueRead = true
-  for (const [at, overlay] of items ? registered.entries() : []) {
-    const values = walked[at]
-    if (values === undefined) {
-      throw new Error(`Overlay ${owners.written(overlay.name)} was not walked`)
-    }
-    if (values instanceof GraphOverlayError) {
-      problems.push({ rule: values.rule, detail: owners.writtenError(values).message })
-      everyValueRead = false
-      continue
-    }
-    const check = graphOverlayValueCheck(overlay, reader.texts.text)
-    for (const { path, value } of values) {
-      const refused = check(value)
-      if (refused instanceof GraphOverlayError) {
-        problems.push({
-          rule: refused.rule,
-          detail: `${owners.writtenError(refused).message}, at [${path.map(position => graphNodePlace(layout, position).at).join(',')}]`,
-        })
-      }
-    }
-  }
-
-  try {
-    items?.finish(everyValueRead)
-  } catch (error) {
-    failed(error)
-  }
-
-  if (!lockfileForm) {
-    return problems
-  }
-  const overlayPaths: NativeOverlayPaths[] = []
-  for (const name of EXTENSION_OVERLAYS) {
-    if (!isGraphOverlayName(registry, name)) {
-      continue
-    }
-    const spec = registry[name]
-    const values = scopedRecords.has(name)
-      ? walked[registered.findIndex(overlay => overlay.name === name)]
-      : []
-    if (!isGraphSharedSpec(spec) && SPEC.subjects.has(spec.subject) && Array.isArray(values)) {
-      overlayPaths.push({ name, subject: spec.subject, paths: flatPaths(values) })
-    }
-  }
-  for (const problem of await graphExtensionProblems(SPEC, bytes, overlayPaths)) {
-    problems.push({ ...problem, rule: rule(problem.rule) })
-  }
-  return problems
-}
-
-function flatPaths(values: readonly { readonly path: readonly number[] }[]): Int32Array {
-  const flat = new Int32Array(values.reduce((size, { path }) => size + path.length, 0))
-  let at = 0
-  for (const { path } of values) {
-    flat.set(path, at)
-    at += path.length
-  }
-  return flat
 }
 
 function rule(name: string): MicroSBOMRule {
@@ -237,18 +93,4 @@ function rule(name: string): MicroSBOMRule {
     throw new Error(`The spec names a rule ${name} the types do not`)
   }
   return known
-}
-
-function jsonText(
-  value: unknown,
-  textOf: (value: unknown) => string,
-): string | undefined {
-  if (value === undefined) {
-    return undefined
-  }
-  try {
-    return textOf(value)
-  } catch {
-    return undefined
-  }
 }

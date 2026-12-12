@@ -20,9 +20,9 @@ use serde::Deserialize;
 mod store;
 
 use micrograph::{
-    Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues,
-    Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Refusal, Rule, RunOptions, Spec,
-    SubjectSet, Universe, compile, core_problems, read_optional_number,
+    Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayBudget,
+    OverlayValues, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Refusal, Rule,
+    RunOptions, Spec, SubjectSet, Universe, compile, core_problems, read_optional_number,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -47,7 +47,8 @@ pub fn query_rules() -> Vec<&'static str> {
 }
 
 // The wrapper reads only Status::GenericFailure errors, by the kind on their first
-// line: `query:<rule>`, `record:<rule>`, `overlay:<rule>`, `spec:`, `text:` or `error:`.
+// line: `query:<rule>`, `record:<rule>`, `overlay:<rule>`, `budget:<budget>`, `spec:`,
+// `text:` or `error:`.
 pub(crate) fn thrown(fail: Fail) -> Error {
     match fail {
         Fail::Query { rule, message } => Error::new(
@@ -86,7 +87,11 @@ pub(crate) fn overlay_refused(refusal: Refusal) -> Error {
             ),
         ),
         Refusal::Budget { budget, limit } => {
-            thrown(Fail::Error(Refusal::budget_message(budget, limit)))
+            let name = match budget {
+                OverlayBudget::Tree => "treeBudget",
+                OverlayBudget::Item => "itemBudget",
+            };
+            Error::new(Status::GenericFailure, format!("budget:{name}\n{limit}"))
         }
         Refusal::Fail(fail) => thrown(fail),
     }
