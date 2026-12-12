@@ -31,3 +31,4 @@ Each directory in the table shows one idea of MicroSBOM:
 - [galton](galton): exact path counts into a Galton board's bins, with bent pegs as replacements. `pnpm run build:native && pnpm run build && node examples/galton/server.ts`
 - [gauges](gauges): steps, time and memory gauges for engine runs against their limits, refusals included. `pnpm run build:native && pnpm run build && node examples/gauges/server.ts`
 - [dungeon](dungeon): heroes whose keys are replacements, and what each loses when a room caves in (`dropped`), on a spec with a domain binding. `pnpm run build:native && pnpm run build && node examples/dungeon/server.ts`
+- [strata](strata): weekly snapshots composed into one document, the same bytes in any order. `pnpm run build:native && pnpm run build && node examples/strata/server.ts`
