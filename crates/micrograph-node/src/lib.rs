@@ -442,7 +442,7 @@ impl NativeEngine {
         Ok(())
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn overlays_in(&self, node: String) -> napi::Result<Vec<String>> {
         Ok(Node::parse(&node).map_err(thrown)?.overlays())
     }

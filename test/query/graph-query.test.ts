@@ -409,12 +409,6 @@ describe('the query language over a spec of another format', () => {
     )
   })
 
-  it('lists each overlay a query reads once', async () => {
-    const engine = await engineOf(atlas())
-    const scenic = Q.overlay('atlas.scenic').exists()
-    expect(engine.compile(Q.subjects('route').where(scenic).where(scenic)).overlays).toEqual(['atlas.scenic'])
-  })
-
   it('refuses an overlay of another subject kind than it tests', async () => {
     const engine = await engineOf(atlas())
     const scenic = Q.overlay('atlas.scenic').exists()

@@ -742,7 +742,6 @@ export class GraphQueryPlan {
     readonly node: GraphQueryNode,
     readonly sort: GraphQuerySort,
     readonly params: readonly string[],
-    readonly overlays: readonly string[],
   ) {}
 }
 
@@ -755,12 +754,10 @@ function rethrown(error: unknown): unknown {
   )
 }
 
-async function rethrowing<T>(call: Promise<T>): Promise<T> {
-  try {
-    return await call
-  } catch (error) {
+function rethrowing<T>(call: Promise<T>): Promise<T> {
+  return call.catch((error: unknown) => {
     throw rethrown(error)
-  }
+  })
 }
 
 function rethrowingNow<T>(call: () => T): T {
@@ -848,12 +845,9 @@ export class GraphQueryEngine {
     if (built !== undefined) {
       this.engine = built.engine
     } else {
-      try {
-        const native = engine()
-        this.engine = new native.NativeEngine(spec.native, document, host.overlays !== undefined, unresolved, kinds)
-      } catch (error) {
-        throw rethrown(error)
-      }
+      this.engine = rethrowingNow(
+        () => new (engine().NativeEngine)(spec.native, document, host.overlays !== undefined, unresolved, kinds),
+      )
     }
     this.defaultMemoryLimit = this.engine.defaultMemoryLimit()
     this.defaultCacheLimit = this.engine.defaultCacheLimit()
@@ -896,13 +890,14 @@ export class GraphQueryEngine {
   compile(node: GraphQueryNode | QueryExpr<GraphQuerySort>, limits?: GraphQueryLimits): GraphQueryPlan {
     const at = 'node' in node ? node.node : node
     const text = written(at)
-    const overlays = rethrowingNow(() => this.engine.overlaysIn(text))
-    this.learnKinds(overlays)
+    if (this.host.overlays) {
+      this.learnKinds(rethrowingNow(() => this.engine.overlaysIn(text)))
+    }
     const { sort, params } = rethrowingNow(() => this.engine.compile(text, limits ? written(limits) : null))
     if ('node' in node && node.sort !== sort) {
       throw new GraphQueryError('sort', `The query is typed ${node.sort} but answers ${sort}`)
     }
-    return new GraphQueryPlan(at, sort, params, overlays)
+    return new GraphQueryPlan(at, sort, params)
   }
 
   // One call at a time, each timed from when it was asked.
@@ -940,7 +935,8 @@ export class GraphQueryEngine {
   }
 
   private async started(plan: GraphQueryPlan, options: GraphRunOptions, waitedMs: () => number): Promise<NativeCursor> {
-    await this.sendOverlays(plan.overlays)
+    const node = written(plan.node)
+    await this.sendOverlays(node)
     const sent = {
       params: options.params ?? {},
       budget: options.budget ?? GRAPH_QUERY_BUDGET,
@@ -949,7 +945,7 @@ export class GraphQueryEngine {
       limits: options.limits ?? GRAPH_QUERY_LIMITS,
       waitedMs: waitedMs(),
     }
-    return rethrowing(this.engine.start(written(plan.node), [...plan.params], written(sent)))
+    return rethrowing(this.engine.start(node, [...plan.params], written(sent)))
   }
 
   private async *chunks(
@@ -1000,12 +996,12 @@ export class GraphQueryEngine {
   }
 
   // Sends the values of each overlay a run may read, once per revision.
-  private async sendOverlays(read: readonly string[]): Promise<void> {
+  private async sendOverlays(node: string): Promise<void> {
     const { overlays, unresolvedOverlays = [] } = this.host
     if (!overlays) {
       return
     }
-    const names = new Set([...unresolvedOverlays, ...read])
+    const names = new Set([...unresolvedOverlays, ...rethrowingNow(() => this.engine.overlaysIn(node))])
     this.learnKinds(names)
     const { revision } = overlays
     for (const name of names) {

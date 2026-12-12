@@ -250,7 +250,7 @@ impl Node {
         }
     }
 
-    /// The overlays the query reads, each once, outermost first.
+    /// The overlays the query reads, each once.
     pub fn overlays(&self) -> Vec<String> {
         let mut found = Vec::new();
         self.overlays_into(&mut found, &mut HashSet::default());
@@ -258,30 +258,28 @@ impl Node {
     }
 
     fn overlays_into<'a>(&'a self, found: &mut Vec<String>, seen: &mut HashSet<&'a str>) {
-        let named: &[String] = match self {
-            Node::Where { overlay, .. } => std::slice::from_ref(overlay),
-            Node::Explain { overlays, .. } => overlays,
-            _ => &[],
-        };
+        let (named, children) = self.parts();
         for name in named {
             if seen.insert(name) {
                 found.push(name.clone());
             }
         }
-        for child in self.children().into_iter().flatten() {
+        for child in children.into_iter().flatten() {
             child.overlays_into(found, seen);
         }
     }
 
-    fn children(&self) -> [Option<&Node>; 2] {
+    fn parts(&self) -> (&[String], [Option<&Node>; 2]) {
         match self {
-            Node::Nodes { .. } | Node::Subjects { .. } | Node::Ref { .. } => [None, None],
+            Node::Nodes { .. } | Node::Subjects { .. } | Node::Ref { .. } => (&[], [None, None]),
+            Node::Where { input, overlay, .. } => {
+                (std::slice::from_ref(overlay), [Some(input), None])
+            }
             Node::Follow { input, .. }
             | Node::Listers { input, .. }
             | Node::Under { input, .. }
             | Node::Up { input, .. }
             | Node::Ends { input }
-            | Node::Where { input, .. }
             | Node::Occurrences { input, .. }
             | Node::Direct { input }
             | Node::Reaching { input }
@@ -293,26 +291,29 @@ impl Node {
             | Node::All { input }
             | Node::Reaches { input }
             | Node::Graph { input }
-            | Node::Sources { input } => [Some(input), None],
-            Node::At { input, nodes } => [Some(input), Some(nodes)],
-            Node::Set { left, right, .. } => [Some(left), Some(right)],
-            Node::Let { value, body, .. } => [Some(value), Some(body)],
+            | Node::Sources { input } => (&[], [Some(input), None]),
+            Node::At { input, nodes } => (&[], [Some(input), Some(nodes)]),
+            Node::Set { left, right, .. } => (&[], [Some(left), Some(right)]),
+            Node::Let { value, body, .. } => (&[], [Some(value), Some(body)]),
             Node::Paths {
                 sources, targets, ..
-            } => [Some(sources), Some(targets)],
+            } => (&[], [Some(sources), Some(targets)]),
             Node::IntroducedBy { packages, .. }
             | Node::Dependents { packages, .. }
-            | Node::Dependencies { packages, .. } => [Some(packages), None],
+            | Node::Dependencies { packages, .. } => (&[], [Some(packages), None]),
             Node::Why {
                 packages, sources, ..
             }
             | Node::Dropped {
                 packages, sources, ..
-            }
-            | Node::Explain {
-                packages, sources, ..
-            } => [Some(packages), sources.as_deref()],
-            Node::Variants { workspaces } => [workspaces.as_deref(), None],
+            } => (&[], [Some(packages), sources.as_deref()]),
+            Node::Explain {
+                packages,
+                overlays,
+                sources,
+                ..
+            } => (overlays, [Some(packages), sources.as_deref()]),
+            Node::Variants { workspaces } => (&[], [workspaces.as_deref(), None]),
         }
     }
 
@@ -1007,7 +1008,7 @@ mod tests {
     }
 
     #[test]
-    fn names_each_overlay_once_outermost_first() {
+    fn names_each_overlay_once() {
         let stop = r#"{"op":"nodes","kind":"stop"}"#;
         let tested = |input: &str, overlay: &str| {
             format!(
