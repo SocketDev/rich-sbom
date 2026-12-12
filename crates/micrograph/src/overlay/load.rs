@@ -400,7 +400,24 @@ pub struct ValueCheck<'a> {
     name: &'a str,
     repeatable: bool,
     value: &'a Type,
-    checked: HashMap<Id, Result<(), OverlayError>>,
+    checked: HashMap<Id, Result<(), Refused>>,
+}
+
+#[derive(Clone, Copy)]
+enum Refused {
+    NoList,
+    Value,
+    Order,
+}
+
+impl Refused {
+    fn detail(self) -> &'static str {
+        match self {
+            Refused::NoList => "holds no list of values",
+            Refused::Value => "holds a value its spec refuses",
+            Refused::Order => "holds values out of order or repeated",
+        }
+    }
 }
 
 impl<'a> ValueCheck<'a> {
@@ -414,21 +431,23 @@ impl<'a> ValueCheck<'a> {
     }
 
     pub fn check(&mut self, pool: &Pool, raw: Id) -> Result<(), OverlayError> {
-        if let Some(known) = self.checked.get(&raw) {
-            return known.clone();
-        }
-        let found = self.checked_now(pool, raw);
-        self.checked.insert(raw, found.clone());
-        found
+        let found = match self.checked.get(&raw) {
+            Some(&known) => known,
+            None => {
+                let found = self.checked_now(pool, raw);
+                self.checked.insert(raw, found);
+                found
+            }
+        };
+        found.map_err(|refused| OverlayError::new("O3", self.name, refused.detail()))
     }
 
-    fn checked_now(&self, pool: &Pool, raw: Id) -> Result<(), OverlayError> {
-        let refused = |detail: &str| Err(OverlayError::new("O3", self.name, detail));
+    fn checked_now(&self, pool: &Pool, raw: Id) -> Result<(), Refused> {
         let one = [raw];
         let elements: &[Id] = if self.repeatable {
             match pool.as_array(raw) {
                 Some(listed) if !listed.is_empty() => listed,
-                _ => return refused("holds no list of values"),
+                _ => return Err(Refused::NoList),
             }
         } else {
             &one
@@ -437,7 +456,7 @@ impl<'a> ValueCheck<'a> {
             .iter()
             .all(|&element| self.value.accepts(pool, element))
         {
-            return refused("holds a value its spec refuses");
+            return Err(Refused::Value);
         }
         if self.repeatable {
             let mut ascending = Ascending::default();
@@ -445,7 +464,7 @@ impl<'a> ValueCheck<'a> {
                 .iter()
                 .all(|&element| ascending.next(pool, element))
             {
-                return refused("holds values out of order or repeated");
+                return Err(Refused::Order);
             }
         }
         Ok(())
