@@ -91,7 +91,7 @@ describe('interactive example', () => {
 
   it('writes a well-formed monorepo of thousands of packages that declares its development overlay', async () => {
     expect(await validateMicroSBOM(text, REGISTRY)).toEqual([])
-    const index = indexDocument(JSON.parse(text))
+    const index = await indexDocument(new TextEncoder().encode(text), JSON.parse(text))
     expect(index.packages.length).toBeGreaterThan(1000)
     expect(index.nodes.filter(node => node.kind === 'member').length).toBeGreaterThan(10)
     expect(index.declares.has(DEVELOPMENT)).toBe(true)

@@ -1,5 +1,4 @@
-import { graphLayout, graphLayoutNodes } from '../../src/graph/graph-layout.js'
-import { parseGraphRecord } from '../../src/graph/graph-records.js'
+import { graphDocumentRecords } from '../../src/graph/graph-builder.js'
 import { memoIn } from '../../src/overlay/subject-index.js'
 import { documentOf } from './test-record-list.js'
 
@@ -7,15 +6,8 @@ import type { GraphSpec } from '../../src/graph/graph-spec.js'
 import type { GraphSubjectGraph } from '../../src/overlay/subject-index.js'
 
 /** The subject graph of a document's records as read, whatever rules it breaks past its records'. */
-export function recordSubjectGraph(spec: GraphSpec, doc: unknown): GraphSubjectGraph {
-  const layout = graphLayout(spec, documentOf(spec, doc))
-  if ('rule' in layout) {
-    throw new Error(layout.detail)
-  }
-  const fail = (_: string, message: string): never => {
-    throw new Error(message)
-  }
-  const nodes = [...graphLayoutNodes(layout)].map(({ kind, position }) => parseGraphRecord(layout, kind, position, fail))
+export async function recordSubjectGraph(spec: GraphSpec, doc: unknown): Promise<GraphSubjectGraph> {
+  const nodes = await graphDocumentRecords(spec, JSON.stringify(documentOf(spec, doc)), (_, message) => new Error(message), record => record)
   const at = (position: number) => {
     const node = nodes[position]
     if (!node) {

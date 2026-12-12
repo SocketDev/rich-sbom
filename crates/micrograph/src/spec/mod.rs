@@ -574,7 +574,8 @@ impl Kind {
         })
     }
 
-    /// The form a record's members choose, as `graphFormOf` picks it.
+    /// The form a record's members choose, if any; a kind of one form has that
+    /// form whatever its members.
     pub fn form_of(
         &self,
         has: impl Fn(&str) -> bool,
@@ -618,7 +619,7 @@ impl Kind {
         })
     }
 
-    /// Why a record of this kind has none of its forms, as `graphFormFailure` says.
+    /// Why a record of this kind has none of its forms.
     pub fn form_failure(
         &self,
         has: impl Fn(&str) -> bool,

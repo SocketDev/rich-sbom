@@ -143,7 +143,7 @@ async function subjects(
   const numbering = await store.numbering()
   const paths: number[][] = []
   await forEachMicroSBOMSubject(
-    recordSubjectGraph(MICRO_SBOM_SPEC, await store.document()),
+    await recordSubjectGraph(MICRO_SBOM_SPEC, await store.document()),
     kind,
     path => {
       paths.push(path.map(position => numbering.nodeAt(position) ?? -1))
@@ -157,7 +157,7 @@ async function positionPaths(
   kind: MicroSBOMSubjectKind,
 ): Promise<number[][]> {
   const paths: number[][] = []
-  await forEachMicroSBOMSubject(recordSubjectGraph(MICRO_SBOM_SPEC, doc), kind, path => {
+  await forEachMicroSBOMSubject(await recordSubjectGraph(MICRO_SBOM_SPEC, doc), kind, path => {
     paths.push([...path])
   })
   return paths

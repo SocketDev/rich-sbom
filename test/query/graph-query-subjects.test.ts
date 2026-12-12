@@ -180,7 +180,7 @@ describe('subject sets over the MicroSBOM spec', () => {
 
 async function inSpecOrder(spec: GraphSpec, doc: readonly unknown[], kind: string): Promise<number[][]> {
   const found: number[][] = []
-  await forEachGraphSubject(spec, recordSubjectGraph(spec, doc), kind, path => found.push([...path]))
+  await forEachGraphSubject(spec, await recordSubjectGraph(spec, doc), kind, path => found.push([...path]))
   return found
 }
 

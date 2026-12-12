@@ -270,8 +270,8 @@ function edgesOf(node: Node): number {
   return count
 }
 
-export function indexDocument(doc: unknown): DocumentIndex {
-  const nodes = microSBOMNodesOf(doc)
+export async function indexDocument(document: Uint8Array, doc: unknown): Promise<DocumentIndex> {
+  const nodes = await microSBOMNodesOf(document)
   return {
     nodes,
     packages: nodes.flatMap(node => (node.kind === 'package' ? [node.id] : [])),
@@ -590,7 +590,7 @@ export async function explorer({ document, source, ran = () => undefined }: Expl
   const loadStarted = performance.now()
   const bytes = document.length
   const doc: unknown = JSON.parse(new TextDecoder().decode(document))
-  const index = indexDocument(doc)
+  const index = await indexDocument(document, doc)
   const development = index.declares.has(DEVELOPMENT)
   const overlays = development ? await MicroSBOMOverlays.load(doc, (id: string) => id, REGISTRY) : undefined
   const loadMs = performance.now() - loadStarted

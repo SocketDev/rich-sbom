@@ -9,7 +9,8 @@ use napi::{Env, Task};
 use napi_derive::napi;
 
 use micrograph::{
-    Done, Fail, Numbering, Prefix, Reached, RecordWriter, Spec, Store, StoreMark, UnknownParts,
+    Done, Fail, Numbering, Prefix, Reached, RecordWriter, Records, Spec, Store, StoreMark,
+    UnknownParts,
 };
 
 use crate::{
@@ -175,6 +176,54 @@ pub struct NativeRows {
     pub forms: Int32Array,
     pub strings: Int32Array,
     pub lists: Int32Array,
+}
+
+/// The records from `from` on as `NativeRows` gives them.
+pub(crate) fn rows_of(spec: &Spec, records: &Records, from: i32) -> napi::Result<Rows> {
+    let (mut kinds, mut forms, mut strings, mut lists) = (vec![], vec![], vec![], vec![]);
+    for node in from..records.size as i32 {
+        let kind = records.kind_of(node);
+        let form = records
+            .form_of(node)
+            .ok_or_else(|| thrown(Fail::Error(format!("No node {node}"))))?;
+        kinds.push(kind);
+        forms.push(form as i32);
+        let declared = spec.kinds[kind as usize].strings.len();
+        strings.extend(
+            records.strings_of(node)[..declared]
+                .iter()
+                .map(|string| string.map_or(0, |symbol| symbol.first_seen() as i32)),
+        );
+        for slot in 0..spec.slots(kind as usize, form).len() {
+            let targets = records.list(node, slot);
+            lists.push(targets.len() as i32);
+            lists.extend_from_slice(targets);
+        }
+    }
+    Ok(Rows {
+        kinds,
+        forms,
+        strings,
+        lists,
+    })
+}
+
+pub struct Rows {
+    kinds: Vec<i32>,
+    forms: Vec<i32>,
+    strings: Vec<i32>,
+    lists: Vec<i32>,
+}
+
+impl From<Rows> for NativeRows {
+    fn from(rows: Rows) -> Self {
+        NativeRows {
+            kinds: Int32Array::new(rows.kinds),
+            forms: Int32Array::new(rows.forms),
+            strings: Int32Array::new(rows.strings),
+            lists: Int32Array::new(rows.lists),
+        }
+    }
 }
 
 /// What a store's roots reach, to add to another store of its spec.
@@ -420,35 +469,7 @@ impl NativeStore {
     pub fn rows(&self, from: u32) -> napi::Result<NativeRows> {
         let held = locked(&self.held);
         unbroken(&held)?;
-        let store = &held.store;
-        let records = store.records();
-        let spec = store.spec();
-        let (mut kinds, mut forms, mut strings, mut lists) = (vec![], vec![], vec![], vec![]);
-        for node in from as i32..store.size() as i32 {
-            let kind = records.kind_of(node);
-            let form = records
-                .form_of(node)
-                .ok_or_else(|| thrown(Fail::Error(format!("No node {node}"))))?;
-            kinds.push(kind);
-            forms.push(form as i32);
-            let declared = spec.kinds[kind as usize].strings.len();
-            strings.extend(
-                records.strings_of(node)[..declared]
-                    .iter()
-                    .map(|string| string.map_or(0, |symbol| symbol.first_seen() as i32)),
-            );
-            for slot in 0..spec.slots(kind as usize, form).len() {
-                let targets = records.list(node, slot);
-                lists.push(targets.len() as i32);
-                lists.extend_from_slice(targets);
-            }
-        }
-        Ok(NativeRows {
-            kinds: Int32Array::new(kinds),
-            forms: Int32Array::new(forms),
-            strings: Int32Array::new(strings),
-            lists: Int32Array::new(lists),
-        })
+        rows_of(held.store.spec(), held.store.records(), from as i32).map(NativeRows::from)
     }
 
     /// The texts of the string ids from `from` on; ids start at 1, the empty string's.

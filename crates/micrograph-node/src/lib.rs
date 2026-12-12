@@ -223,6 +223,56 @@ pub fn core_problems_of(spec: &NativeSpec, document: Buffer) -> AsyncTask<CorePr
     })
 }
 
+/// A document's node records as read, each target its position, and the
+/// texts of their string ids.
+#[napi(object, object_from_js = false)]
+pub struct NativeDocumentRecords {
+    pub rows: store::NativeRows,
+    pub texts: Vec<String>,
+}
+
+pub struct DocumentRecordsTask {
+    spec: Arc<Spec>,
+    document: Buffer,
+}
+
+impl Task for DocumentRecordsTask {
+    type Output = (store::Rows, Vec<String>);
+    type JsValue = NativeDocumentRecords;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        let records = match panic::catch_unwind(AssertUnwindSafe(|| {
+            Records::parse(&self.spec, &self.document)
+        })) {
+            Ok(done) => done.map_err(thrown)?,
+            Err(cause) => return Err(failed("reader", cause)),
+        };
+        let rows = store::rows_of(&self.spec, &records, 0)?;
+        Ok((rows, records.texts(1).map(str::to_string).collect()))
+    }
+
+    fn resolve(
+        &mut self,
+        _: Env,
+        (rows, texts): Self::Output,
+    ) -> napi::Result<NativeDocumentRecords> {
+        Ok(NativeDocumentRecords {
+            rows: rows.into(),
+            texts,
+        })
+    }
+}
+
+/// A document's node records, read on the threadpool; refuses the first
+/// record a reader refuses.
+#[napi(ts_return_type = "Promise<NativeDocumentRecords>")]
+pub fn records_of(spec: &NativeSpec, document: Buffer) -> AsyncTask<DocumentRecordsTask> {
+    AsyncTask::new(DocumentRecordsTask {
+        spec: spec.spec.clone(),
+        document,
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Param {

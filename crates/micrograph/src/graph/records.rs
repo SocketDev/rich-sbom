@@ -143,8 +143,8 @@ impl Records {
         self.interner.get(text)
     }
 
-    /// Reads the node records, refusing the first a loader refuses, as
-    /// `parseGraphRecord` does in record order.
+    /// Reads the node records in record order, each target its position,
+    /// refusing the first record a reader refuses.
     pub fn parse(spec: &Spec, json: &[u8]) -> Done<Records> {
         let mut records = Records::default();
         read_records(spec, json, &mut records, false, |_, _| None)?;
@@ -444,6 +444,12 @@ impl Records {
 
     pub(crate) fn string_count(&self) -> usize {
         self.interner.count()
+    }
+
+    /// The texts of the string ids from `from` on; ids start at 1, the empty string's.
+    pub fn texts(&self, from: usize) -> impl Iterator<Item = &str> {
+        (from.max(1)..=self.string_count())
+            .map(|id| self.resolve(Symbol::from_first_seen(id as u32)))
     }
 
     /// Forgets the strings interned after the first `count`; no row may name them.

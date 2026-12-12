@@ -89,7 +89,7 @@ function remapped(node: MicroSBOMNodeInput<string>, handle: (index: number) => n
 
 // Builder input in input order, each reference an earlier input's index: read as the nodes of a
 // document holding them in block order.
-function inputNodes(inputs: readonly unknown[]): MicroSBOMNodeInput<string>[] {
+async function inputNodes(inputs: readonly unknown[]): Promise<MicroSBOMNodeInput<string>[]> {
   const rank = (at: number) => MICRO_SBOM_SPEC.kinds[MICRO_SBOM_SPEC.kindIndex.get(text(inputs[at], 'type')) ?? -1]?.block ?? -1
   const order = inputs.map((_, at) => at).sort((x, y) => rank(x) - rank(y) || x - y)
   const positionOf = new Map(order.map((at, position) => [at, position]))
@@ -100,7 +100,7 @@ function inputNodes(inputs: readonly unknown[]): MicroSBOMNodeInput<string>[] {
       ? Object.fromEntries(Object.entries(record).map(([name, value]) => [name, Array.isArray(value) ? value.map(moved) : moved(value)]))
       : record
   })
-  const nodes = microSBOMNodesOf(laidOut(MICRO_SBOM_SPEC, records))
+  const nodes = await microSBOMNodesOf(JSON.stringify(laidOut(MICRO_SBOM_SPEC, records)))
   return inputs.map((_, at) => {
     const node = nodes[positionOf.get(at) ?? -1]
     if (!node) {
@@ -233,7 +233,7 @@ describe('the format corpus: writing', () => {
       }
       return found
     }
-    for (const node of inputNodes(list(input, 'nodes'))) {
+    for (const node of await inputNodes(list(input, 'nodes'))) {
       handles.push(store.add(remapped(node, handle)))
     }
     const registry = registryOf(each)

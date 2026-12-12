@@ -5,7 +5,6 @@ import { describe, expect, it } from 'vitest'
 
 import { GRAPH_MAX_DEPTH } from '../../src/util/i-json.js'
 import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
-import { graphFormFailure } from '../../src/graph/graph-spec.js'
 import { loadGraphQueryNative } from '../../src/engine/engine-load.js'
 import { GRAPH_QUERY_NATIVE_VERSION } from '../../src/query/graph-query-native.js'
 import { GRAPH_QUERY_RULES, Q } from '../../src/query/graph-query.js'
@@ -394,16 +393,19 @@ describe('runs over a host', () => {
 })
 
 describe('A MicroSBOM opened natively', () => {
-  it.each([
-    { type: 'dependency', package: 0, member: 3 },
-    { type: 'dependency', package: 0, incomplete: true },
-    { type: 'dependency', package: 0, unresolved: false },
-    { type: 'dependency', package: 0, unresolved: true, incomplete: 'yes' },
-    { type: 'dependency', member: 3, unresolved: true },
-    { type: 'dependency', member: 3, unresolved: true, incomplete: true },
-    { type: 'dependencyGroup', name: 'main', incomplete: true },
-    { type: 'dependencyGroup', name: 'main', unresolved: false },
-  ])('refuses a record of none of its forms as graphFormFailure says, %j', record => {
+  it.each<[{ readonly type: string; readonly [member: string]: unknown }, string]>([
+    [{ type: 'dependency', package: 0, member: 3 }, 'names exactly one of member and package'],
+    [{ type: 'dependency', package: 0, incomplete: true }, 'is incomplete only when unresolved too'],
+    [{ type: 'dependency', package: 0, unresolved: false }, 'has unresolved other than true'],
+    [{ type: 'dependency', package: 0, unresolved: true, incomplete: 'yes' }, 'has incomplete other than true'],
+    [{ type: 'dependency', member: 3, unresolved: true }, 'is unresolved only as a package dependency'],
+    [
+      { type: 'dependency', member: 3, unresolved: true, incomplete: true },
+      'is unresolved and incomplete only as a package dependency',
+    ],
+    [{ type: 'dependencyGroup', name: 'main', incomplete: true }, 'is incomplete only when unresolved too'],
+    [{ type: 'dependencyGroup', name: 'main', unresolved: false }, 'has unresolved other than true'],
+  ])('refuses a record of none of its forms, %j', (record, failure) => {
     const doc: unknown[] = [
       { type: 'package', id: 'a' },
       { type: 'dependency', package: 0 },
@@ -413,12 +415,6 @@ describe('A MicroSBOM opened natively', () => {
       { type: 'producer', tool: 't', workspaces: [4] },
     ]
     doc[record.type === 'dependency' ? 1 : 2] = record
-    const kind = MICRO_SBOM_SPEC.kinds.find(({ name }) => name === record.type)
-    if (!kind) {
-      throw new Error(`No kind ${record.type}`)
-    }
-    const fields: Record<string, unknown> = record
-    const failure = graphFormFailure(kind, member => member in fields, member => fields[member] === true)
     expect(() => queryEngine(MICRO_SBOM_SPEC, doc)).toThrow(
       expect.objectContaining({ rule: 'W2', message: `W2: ${record.type} 0 ${failure}` }),
     )

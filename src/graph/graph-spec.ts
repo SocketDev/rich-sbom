@@ -21,17 +21,12 @@ export type GraphSlot = {
   readonly targetKind: number
 }
 
-export type GraphParseStep =
-  { readonly string: number } | { readonly slot: number }
-
 export type GraphForm = {
   readonly index: number
   readonly name: string
   readonly slots: readonly GraphSlot[]
   // One per flag field of the kind.
   readonly flags: readonly boolean[]
-  readonly parse: readonly GraphParseStep[]
-  readonly required: readonly string[]
   readonly allowed: ReadonlySet<string>
 }
 
@@ -60,7 +55,6 @@ export type GraphKind = {
   readonly arities: readonly GraphArity[]
   readonly forms: readonly GraphForm[]
   readonly defaultForm: GraphForm
-  readonly discriminators: readonly string[]
   readonly inputMembers: readonly string[]
 }
 
@@ -370,11 +364,19 @@ type DescribedTrie = { readonly depth: number; readonly slot: number; readonly l
 
 type DescribedBlock = { readonly name: string; readonly key: string; readonly keys: Readonly<Record<string, string>> }
 
+// What the engine describes past what the host reads is dropped as it is decoded.
+type DescribedForm = Omit<GraphForm, 'allowed'> & {
+  readonly allowed: readonly string[]
+  readonly parse: unknown
+  readonly required: unknown
+}
+
 type DescribedKind = Omit<GraphKind, 'keys' | 'forms' | 'defaultForm'> & {
   readonly flagKeys: readonly string[]
   readonly cyclic: boolean
+  readonly discriminators: unknown
   readonly keys: Readonly<Record<string, string>>
-  readonly forms: readonly (Omit<GraphForm, 'allowed'> & { readonly allowed: readonly string[] })[]
+  readonly forms: readonly DescribedForm[]
   readonly defaultForm: number
 }
 
@@ -471,12 +473,14 @@ function recordBlock({ name, key, keys }: DescribedBlock): GraphRecordBlock {
 
 function decodedSpec(described: DescribedSpec, native: NativeSpec): GraphSpec {
   const kinds = described.kinds.map((kind): GraphKind => {
-    const forms = kind.forms.map((form): GraphForm => ({ ...form, allowed: new Set(form.allowed) }))
+    const forms = kind.forms.map(
+      ({ parse: _parse, required: _required, ...form }): GraphForm => ({ ...form, allowed: new Set(form.allowed) }),
+    )
     const defaultForm = forms[kind.defaultForm]
     if (!defaultForm) {
       throw new Error(`The engine gives ${kind.name} no form ${kind.defaultForm}`)
     }
-    const { flagKeys: _flagKeys, cyclic: _cyclic, ...read } = kind
+    const { flagKeys: _flagKeys, cyclic: _cyclic, discriminators: _discriminators, ...read } = kind
     return { ...read, keys: new Map(Object.entries(kind.keys)), forms, defaultForm }
   })
   const walks = new Map(
@@ -876,75 +880,6 @@ export function graphValueCheck(
       }
     }
   }
-}
-
-/**
- * The form a record or input of `kind` has, by which of its discriminating
- * members it holds; undefined when it has none of its kind's forms.
- */
-export function graphFormOf(
-  kind: GraphKind,
-  has: (member: string) => boolean,
-  isTrue: (member: string) => boolean,
-): GraphForm | undefined {
-  const { forms, discriminators } = kind
-  if (forms.length === 1) {
-    return forms[0]
-  }
-  for (const form of forms) {
-    if (
-      form.required.every(member => has(member)) &&
-      discriminators.every(member => !has(member) || form.allowed.has(member))
-    ) {
-      return kind.flagNames.every((name, at) => !form.flags[at] || isTrue(name))
-        ? form
-        : undefined
-    }
-  }
-  return undefined
-}
-
-/** Why a record or input of `kind` has none of its forms. */
-export function graphFormFailure(
-  kind: GraphKind,
-  has: (member: string) => boolean,
-  isTrue: (member: string) => boolean,
-): string {
-  const isFlag = (member: string) => kind.flagNames.includes(member)
-  const variants = [
-    ...new Set(
-      kind.forms.flatMap(form =>
-        form.required.filter(member => !isFlag(member)),
-      ),
-    ),
-  ]
-  if (variants.length && variants.filter(has).length !== 1) {
-    return `names exactly one of ${variants.join(' and ')}`
-  }
-  const set = kind.flagNames.filter(has)
-  const untrue = set.find(name => !isTrue(name))
-  if (untrue !== undefined) {
-    return `has ${untrue} other than true`
-  }
-  const sets = (form: GraphForm) =>
-    kind.flagNames.filter((_, at) => form.flags[at])
-  const form = kind.forms
-    .filter(candidate => set.every(name => sets(candidate).includes(name)))
-    .sort((a, b) => sets(a).length - sets(b).length)[0]
-  if (!form || !set.length) {
-    return 'has none of its forms'
-  }
-  const missing = sets(form).filter(name => !set.includes(name))
-  if (missing.length) {
-    return `is ${set.join(' and ')} only when ${missing.join(' and ')} too`
-  }
-  const others = kind.discriminators.filter(
-    member =>
-      !form.allowed.has(member) && !variants.includes(member) && !isFlag(member),
-  )
-  const slots = form.required.filter(member => !isFlag(member))
-  const without = others.length ? ` with no ${others.join(' or ')}` : ''
-  return `is ${set.join(' and ')} only as a ${slots.join(' and ')} ${kind.name}${without}`
 }
 
 export function graphKindSlot(
