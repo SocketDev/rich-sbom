@@ -74,6 +74,7 @@ impl Spec {
                 })).collect::<Vec<_>>(),
                 "defaultForm": kind.default_form,
                 "discriminators": kind.discriminators,
+                "inputMembers": kind.input_members,
                 "cyclic": kind.cyclic,
             })).collect::<Vec<_>>(),
             "blocks": self.blocks,

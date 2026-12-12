@@ -162,11 +162,14 @@ describe('a builder over another spec', () => {
     const noForm = `${ATLAS.rules.form}: stop names exactly one of place and region`
     expect(() => store.add({ of: 'stop', place, region })).toThrow(GraphRecordError)
     expect(() => store.add({ of: 'stop', place, region })).toThrow(noForm)
-    expect(() => store.add({ of: 'stop', place, unmapped: 'yes' })).toThrow(
-      `${ATLAS.rules.form}: stop has unmapped other than true`,
-    )
+    for (const unmapped of ['yes', 1, [place]]) {
+      expect(() => store.add({ of: 'stop', place, unmapped })).toThrow(
+        `${ATLAS.rules.form}: stop has unmapped other than true`,
+      )
+    }
     const refusals: readonly [GraphBuilderInput, string][] = [
       [{ of: 'stop', place: 'P' }, 'stop has no place'],
+      [{ of: 'stop', place: true }, 'stop has no place'],
       [{ of: 'stop', place: [place, 0.5] }, 'stop has no place'],
       [{ of: 'place', code: 5 }, 'place has no code'],
     ]

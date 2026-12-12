@@ -77,6 +77,7 @@ export function describeGraphSpec(spec: GraphSpec): Record<string, unknown> {
       })),
       defaultForm: kind.defaultForm.index,
       discriminators: kind.discriminators,
+      inputMembers: kind.inputMembers,
     })),
     blocks: spec.blocks,
     declarations: recordBlock(spec.declarations),
