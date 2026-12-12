@@ -95,6 +95,27 @@ fn reading<T>(
     numbered: Option<(usize, usize)>,
     read: impl FnOnce(&mut Bound) -> Read<T>,
 ) -> napi::Result<T> {
+    intact(loaded, numbered)?;
+    let mut bound = locked(&loaded.bound);
+    if bound.broken {
+        return Err(thrown(Fail::Error(
+            "The overlays failed in an earlier read".into(),
+        )));
+    }
+    let read = match panic::catch_unwind(AssertUnwindSafe(|| read(&mut bound))) {
+        Ok(read) => read.map_err(overlay_refused)?,
+        Err(cause) => {
+            bound.broken = true;
+            return Err(failed("overlay reader", cause));
+        }
+    };
+    drop(bound);
+    // A roll-back may land while a walk runs on the threadpool.
+    intact(loaded, numbered)?;
+    Ok(read)
+}
+
+fn intact(loaded: &NativeLoaded, numbered: Option<(usize, usize)>) -> napi::Result<()> {
     let store = locked(&loaded.store);
     unbroken(&store)?;
     if !store.store.intact(loaded.cuts, loaded.size) {
@@ -107,20 +128,7 @@ fn reading<T>(
             "The store dropped nodes the numbering numbers".into(),
         )));
     }
-    drop(store);
-    let mut bound = locked(&loaded.bound);
-    if bound.broken {
-        return Err(thrown(Fail::Error(
-            "The overlays failed in an earlier read".into(),
-        )));
-    }
-    match panic::catch_unwind(AssertUnwindSafe(|| read(&mut bound))) {
-        Ok(read) => read.map_err(overlay_refused),
-        Err(cause) => {
-            bound.broken = true;
-            Err(failed("overlay reader", cause))
-        }
-    }
+    Ok(())
 }
 
 fn caught<T>(read: impl FnOnce() -> napi::Result<T>) -> napi::Result<T> {
