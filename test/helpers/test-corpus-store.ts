@@ -42,12 +42,8 @@ export function corpusStore(spec: GraphSpec): CorpusStore {
   return new GraphBuilder(graphBuilderSpec(spec), (node: GraphBuilderInput) => node)
 }
 
-export async function documentText(store: CorpusStore): Promise<string> {
-  let out = ''
-  for await (const chunk of store.chunks()) {
-    out += chunk
-  }
-  return out
+export function documentText(store: CorpusStore): Promise<string> {
+  return store.text()
 }
 
 // Each target of a row: in this batch its ref, else the node an earlier row gave.

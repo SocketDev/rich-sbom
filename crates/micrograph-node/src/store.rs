@@ -9,10 +9,10 @@ use napi::{Env, Task};
 use napi_derive::napi;
 
 use micrograph::{
-    Done, Fail, Numbering, Prefix, Reached, RecordWriter, Records, Spec, Store, StoreMark,
-    UnknownParts,
+    Done, Fail, Numbering, Prefix, Reached, Records, Spec, Store, StoreMark, UnknownParts,
 };
 
+use crate::held::NativeText;
 use crate::{
     NativeEngine, NativeSpec, NativeUnknown, failed, invalid, locked, native_unknown, thrown,
 };
@@ -451,18 +451,13 @@ impl NativeStore {
         })
     }
 
-    /// The node records a numbering of this store writes, block by block.
+    /// The micrograph a numbering of this store writes, as text to read in pieces.
     #[napi]
-    pub fn records(&self, numbering: &NativeNumbering) -> napi::Result<NativeRecords> {
-        locked(&self.held).store.refuse_unknown().map_err(thrown)?;
-        Ok(NativeRecords {
-            held: self.held.clone(),
-            numbering: numbering.of_store(&self.held)?.clone(),
-            size: numbering.size,
-            cuts: numbering.cuts,
-            writer: Arc::new(RecordWriter::new(&self.spec)),
-            next: Arc::new(Mutex::new((0, 0))),
-        })
+    pub fn text(&self, numbering: &NativeNumbering) -> napi::Result<NativeText> {
+        let own = numbering.of_store(&self.held)?.clone();
+        let pieces = locked(&self.held).store.pieces(own).map_err(thrown)?;
+        let (size, cuts) = numbering.extent();
+        Ok(NativeText::of(self.held.clone(), size, cuts, pieces))
     }
 
     #[napi(catch_unwind)]
@@ -482,106 +477,6 @@ impl NativeStore {
             .texts(from as usize)
             .map(str::to_string)
             .collect())
-    }
-}
-
-/// A numbering's node records, written a batch at a time.
-#[napi]
-pub struct NativeRecords {
-    held: Shared,
-    numbering: Arc<Numbering>,
-    size: usize,
-    cuts: usize,
-    writer: Arc<RecordWriter>,
-    // The block, by its place in the spec's order, and the record in it.
-    next: Arc<Mutex<(usize, usize)>>,
-}
-
-/// Records of one block, each on its own line; none past the last block.
-#[napi(object, object_from_js = false)]
-pub struct NativeRecordBatch {
-    pub block: Option<String>,
-    pub text: String,
-}
-
-#[napi]
-impl NativeRecords {
-    /// The next records of one block, about `max_bytes` of them, at least one.
-    #[napi(ts_return_type = "Promise<NativeRecordBatch>")]
-    pub fn next(&self, max_bytes: u32) -> AsyncTask<RecordsTask> {
-        AsyncTask::new(RecordsTask {
-            held: self.held.clone(),
-            numbering: self.numbering.clone(),
-            size: self.size,
-            cuts: self.cuts,
-            writer: self.writer.clone(),
-            next: self.next.clone(),
-            max_bytes: max_bytes as usize,
-        })
-    }
-}
-
-pub struct RecordsTask {
-    held: Shared,
-    numbering: Arc<Numbering>,
-    size: usize,
-    cuts: usize,
-    writer: Arc<RecordWriter>,
-    next: Arc<Mutex<(usize, usize)>>,
-    max_bytes: usize,
-}
-
-impl Task for RecordsTask {
-    type Output = NativeRecordBatch;
-    type JsValue = NativeRecordBatch;
-
-    fn compute(&mut self) -> napi::Result<NativeRecordBatch> {
-        let held = locked(&self.held);
-        unbroken(&held)?;
-        if !held.store.intact(self.cuts, self.size) {
-            return Err(thrown(Fail::Error(
-                "The store dropped nodes since it was numbered".into(),
-            )));
-        }
-        let mut next = locked(&self.next);
-        let store = &held.store;
-        let spec = store.spec();
-        let written = panic::catch_unwind(AssertUnwindSafe(|| {
-            let (mut block, mut at) = *next;
-            while block < spec.blocks.len()
-                && at >= self.numbering.tables[spec.blocks[block] as usize].len()
-            {
-                block += 1;
-                at = 0;
-            }
-            let Some(&kind) = spec.blocks.get(block) else {
-                *next = (block, at);
-                return NativeRecordBatch {
-                    block: None,
-                    text: String::new(),
-                };
-            };
-            let table = &self.numbering.tables[kind as usize];
-            let mut text = String::new();
-            while at < table.len() && (text.is_empty() || text.len() < self.max_bytes) {
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                self.writer
-                    .write(store.records(), &self.numbering, table[at], &mut text);
-                at += 1;
-            }
-            *next = (block, at);
-            NativeRecordBatch {
-                block: Some(spec.kinds[kind as usize].block_key.clone()),
-                text,
-            }
-        }));
-        written.map_err(|cause| failed("writer", cause))
-    }
-
-    fn resolve(&mut self, _: Env, batch: NativeRecordBatch) -> napi::Result<NativeRecordBatch> {
-        Ok(batch)
     }
 }
 

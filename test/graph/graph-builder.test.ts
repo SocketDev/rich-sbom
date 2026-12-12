@@ -41,26 +41,10 @@ function builder(): AtlasBuilder {
   return new GraphBuilder(ATLAS_BUILDER, node => node)
 }
 
-async function textOf(store: AtlasBuilder): Promise<string[]> {
-  const texts: string[] = []
-  for await (const { block, text } of store.records()) {
-    texts.push(`${block} ${text}`)
-  }
-  return texts
-}
-
 type Doc = { [member: string]: unknown }
 
-async function writtenOf(store: AtlasBuilder): Promise<string> {
-  let text = ''
-  for await (const chunk of store.chunks()) {
-    text += chunk
-  }
-  return text
-}
-
 async function documentOf(store: AtlasBuilder): Promise<Doc> {
-  return JSON.parse(await writtenOf(store))
+  return JSON.parse(await store.text())
 }
 
 // `doc` with a block's record at `at` written again at the block's end.
@@ -103,7 +87,7 @@ describe('a builder over another spec', () => {
   it('writes a document its spec accepts, and reads it back', async () => {
     const store = builder()
     await addMap(store, 't', ['A', 'B', 'C'])
-    const written = await writtenOf(store)
+    const written = await store.text()
     const doc: Doc = JSON.parse(written)
     expect(Object.keys(doc)).toEqual(['spec', 'version', 'p', 's', 'r', 'e', 'm'])
     expect(doc['p']).toEqual([{ c: 'A' }, { c: 'B' }, { c: 'C' }])
@@ -111,7 +95,7 @@ describe('a builder over another spec', () => {
     const loaded = builder()
     const numbering = await loaded.loadWritten(written)
     expect(numbering.table('map')).toHaveLength(1)
-    expect(await textOf(loaded)).toEqual(await textOf(store))
+    expect(await loaded.text()).toEqual(await store.text())
   })
 
   it('merges alike nodes and alike cycles', async () => {
@@ -136,11 +120,11 @@ describe('a builder over another spec', () => {
     const rightFirst = builder()
     await rightFirst.addStore(right)
     await rightFirst.addStore(left)
-    expect(await textOf(leftFirst)).toEqual(await textOf(rightFirst))
+    expect(await leftFirst.text()).toEqual(await rightFirst.text())
     const doubled = builder()
     await doubled.addStore(left)
     await doubled.addStore(left)
-    expect(await textOf(doubled)).toEqual(await textOf(left))
+    expect(await doubled.text()).toEqual(await left.text())
   })
 
   it("refuses by the spec's own rule names", async () => {
@@ -200,34 +184,34 @@ describe('a builder over another spec', () => {
       /repeats/,
     )
     expect(store.size).toBe(0)
-    await store.loadWritten(await writtenOf(source))
-    expect(await textOf(store)).toEqual(await textOf(source))
+    await store.loadWritten(await source.text())
+    expect(await store.text()).toEqual(await source.text())
   })
 
   it('takes no other write while it loads', async () => {
     const source = builder()
     await addMap(source, 't', ['A'])
     const store = builder()
-    const loading = store.loadWritten(await writtenOf(source))
+    const loading = store.loadWritten(await source.text())
     await started()
     expect(() => store.add({ of: 'place', code: 'Z' })).toThrow(
       'A store loading a document takes no other writes',
     )
     await loading
-    expect(await textOf(store)).toEqual(await textOf(source))
+    expect(await store.text()).toEqual(await source.text())
   })
 
   it('numbers a store a refused commit left as it was', async () => {
     const store = builder()
     store.add({ of: 'place', code: 'P' })
-    const before = await textOf(store)
+    const before = await store.text()
     const batch = store.batch()
     const region = batch.add({ of: 'region', name: 'R' })
     batch.add({ of: 'map', title: 'M', regions: [region] })
     batch.add({ of: 'map', title: 'N', regions: [] })
     const committing = batch.commit()
     await started()
-    const numbered = textOf(store)
+    const numbered = store.text()
     await expect(committing).rejects.toMatchObject({ rule: 'A10' })
     expect(await numbered).toEqual(before)
   })
@@ -346,13 +330,13 @@ describe('a builder over another spec', () => {
   })
 })
 
-describe('a store\'s records', () => {
-  it('are written by a numbering of that store alone', async () => {
+describe('a store\'s text', () => {
+  it('is written by a numbering of that store alone', async () => {
     const native = engine()
     const spec = MICRO_SBOM_SPEC.native
     const [own, other] = [new native.NativeStore(spec), new native.NativeStore(spec)]
     const numbering = await own.numbering(0)
-    expect(() => other.records(numbering)).toThrow("The numbering numbers another store's nodes")
-    expect((await own.records(numbering).next(1)).block).toBeUndefined()
+    expect(() => other.text(numbering)).toThrow("The numbering numbers another store's nodes")
+    expect(await own.text(numbering).next(64)).toBe('{"spec":"micro-sbom","version":1}')
   })
 })

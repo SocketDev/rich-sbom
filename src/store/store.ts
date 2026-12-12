@@ -2,11 +2,7 @@ import {
   MICRO_SBOM_KINDS,
   MICRO_SBOM_SPEC,
 } from '../format/document.js'
-import {
-  GraphBuilder,
-  graphDocument,
-  graphDocumentRecords,
-} from '../graph/graph-builder.js'
+import { GraphBuilder, graphDocumentRecords } from '../graph/graph-builder.js'
 import { graphRecordReader } from '../graph/graph-records.js'
 import {
   microSBOMNodeInputOf,
@@ -22,10 +18,6 @@ import type {
 } from '../graph/graph-builder.js'
 import type { MicroSBOMNodeInput } from '../format/micro-sbom.generated.js'
 
-export {
-  documentChunks,
-  documentChunks as microSBOMChunks,
-} from '../graph/graph-builder.js'
 export type { MicroSBOMNodeInput } from '../format/micro-sbom.generated.js'
 
 type StoredInput = MicroSBOMNodeInput<string>
@@ -111,7 +103,8 @@ export class MicroSBOMStore<P> extends GraphBuilder<
   }
 
   async document(): Promise<MicroSBOM> {
-    return graphDocument<MicroSBOM>(SPEC, this.records())
+    const doc: MicroSBOM = JSON.parse(await this.text())
+    return doc
   }
 }
 

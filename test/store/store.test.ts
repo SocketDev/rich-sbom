@@ -60,12 +60,8 @@ async function textOfDocs(...docs: unknown[]): Promise<string> {
   return textOf(store)
 }
 
-async function textOf<P>(store: MicroSBOMStore<P>): Promise<string> {
-  let out = ''
-  for await (const chunk of store.chunks()) {
-    out += chunk
-  }
-  return out
+function textOf<P>(store: MicroSBOMStore<P>): Promise<string> {
+  return store.text()
 }
 
 async function writtenDoc(...fixtures: Fixture[]): Promise<unknown> {
@@ -354,16 +350,6 @@ describe('MicroSBOMStore', () => {
       }
       expect(Buffer.concat(pieces).toString()).toBe(whole)
     }
-  })
-
-  it('writes each record of the document on its own, in order', async () => {
-    const store = await storeOf(reactor)
-    const doc: unknown = JSON.parse(await textOf(store))
-    const records: { [key: string]: unknown[] } = {}
-    for await (const { block, text } of store.records()) {
-      records[block] = [...(records[block] ?? []), JSON.parse(text)]
-    }
-    expect({ spec: 'micro-sbom', version: 1, ...records }).toEqual(doc)
   })
 
   it('orders by content, not by the order nodes are added', async () => {
