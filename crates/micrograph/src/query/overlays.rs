@@ -169,9 +169,9 @@ impl OverlayIndex {
             work.steps(index.by_text[at].len())?;
             for &(a, p, b) in &index.by_text[at] {
                 if paired {
-                    out.end(a, p, b, work)?;
+                    out.end(a, p, b)?;
                 } else {
-                    out.row(a, p, Ends::Every, work)?;
+                    out.row(a, p, Ends::Every)?;
                 }
             }
         }

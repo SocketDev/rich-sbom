@@ -76,7 +76,7 @@ type Phase = {
 
 const MARK = '@@stress '
 const BUDGETS: ReadonlySet<string> = new Set(['steps', 'time', 'memory'])
-// B4 checks the clock every fixed number of steps but bounds no delay: past a time limit, a refusal later than this is late.
+// B4 bounds the work between clock checks, not their delay: past a time limit, a refusal later than this is late.
 const LATE_MS = 100
 // A trivial query's runs give the engine's fixed cost per run.
 const CALIBRATION_RUNS = 5
@@ -483,10 +483,10 @@ async function queriesStage(meter: Meter, options: Options): Promise<void> {
     detail: `${overheadMb.toFixed(1)} MB, the most RSS a trivial run adds; default memory limit ${mb(engine.defaultMemoryLimit).toFixed(1)} MB; ${overlays ? '' : 'no overlays: their load broke'}`,
   })
   // Beside B2 and B5, the host's own bounds: RSS within the limit, the cache built and a run's fixed cost; a prompt refusal past a time limit.
-  const breaks = (query: StressQuery, limits: StressLimits, { run, rssStartMb, peakMb }: Measured): string[] => {
+  const breaks = (limits: StressLimits, { run, rssStartMb, peakMb }: Measured): string[] => {
     const rssDeltaMb = peakMb - rssStartMb
     const ended = stressEnded(run)
-    const findings = stressLimitBreaks(query, limits, run)
+    const findings = stressLimitBreaks(limits, run)
     // The set a listing reads stays held while it lists, so the run and its listing may each reach the limit.
     const allowedMb = mb(limits.memoryLimit * (run.listing ? 2 : 1) + stressStats(run).built) + overheadMb
     if (ended.outcome === 'memory' && rssDeltaMb > allowedMb) {
@@ -502,21 +502,21 @@ async function queriesStage(meter: Meter, options: Options): Promise<void> {
   for (const query of stressQueries(overlays ? STRESS_EXPLAINED : [])) {
     let limits = base
     let cold = await measured(engine, query, params, limits, meter, `${query.name} cold`)
-    runPhase(meter, `${query.name} cold`, limits, cold, breaks(query, limits, cold))
+    runPhase(meter, `${query.name} cold`, limits, cold, breaks(limits, cold))
     if (stressEnded(cold.run).outcome === 'memory') {
       limits = ample
       cold = await measured(engine, query, params, limits, meter, `${query.name} ample`)
-      runPhase(meter, `${query.name} cold, ${options.ampleMb} MB limit`, limits, cold, breaks(query, limits, cold))
+      runPhase(meter, `${query.name} cold, ${options.ampleMb} MB limit`, limits, cold, breaks(limits, cold))
     }
     if (stressEnded(cold.run).outcome !== 'ok') {
       continue
     }
     const warm = await measured(engine, query, params, limits, meter, `${query.name} warm`)
-    runPhase(meter, `${query.name} warm`, limits, warm, breaks(query, limits, warm))
+    runPhase(meter, `${query.name} warm`, limits, warm, breaks(limits, warm))
     for (const budget of stressBudgetCases(stressStats(warm.run), limits)) {
       const name = `${query.name} tight ${budget.limit}`
       const tight = await measured(engine, query, params, budget.options, meter, name)
-      runPhase(meter, name, budget.options, tight, [...stressBudgetBreaks(budget, tight.run), ...breaks(query, budget.options, tight)])
+      runPhase(meter, name, budget.options, tight, [...stressBudgetBreaks(budget, tight.run), ...breaks(budget.options, tight)])
     }
   }
 }

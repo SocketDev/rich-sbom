@@ -116,7 +116,7 @@ impl Attributing {
                     work.steps(path.len())?;
                     let last = path[path.len() - 1];
                     let side = group.map_or(-1, |level| path[level]);
-                    anchors.push(&(last, side), at, work)?;
+                    anchors.push((last, side), at)?;
                 }
             }
             attributed.push(Attributed {
@@ -157,6 +157,7 @@ impl Attributing {
                 let group = group[0].0;
                 let of = model.roots.of(group);
                 work.steps(of.len())?;
+                roots.room(of.len())?;
                 roots.update(work, |roots, _| {
                     roots.extend(of.iter().map(|&root| (group, root)));
                     Ok(())
@@ -196,13 +197,11 @@ impl Attributing {
                                         at,
                                         value,
                                     };
-                                    found.push(candidate, work)?;
+                                    found.push(candidate)?;
                                 }
                                 Err(problem) => {
+                                    failing.room(&mut malformed, 1)?;
                                     malformed.push((state, index, at, problem));
-                                    let entry =
-                                        size_of::<(usize, usize, usize, serde_json::Error)>();
-                                    failing.resize(work, malformed.capacity() * entry)?;
                                 }
                             }
                         }
@@ -275,15 +274,13 @@ impl Attributing {
         work: &mut Work,
     ) -> Done<Held<Explanation>> {
         let mut asked = vec![Vec::new(); self.overlays.len()];
-        let (mut asking, mut listed) = (work.ticket(), 0);
+        let mut asking = work.ticket();
         for each in unranked.iter() {
             work.steps(each.found.len())?;
             for found in &each.found {
                 let asked = &mut asked[found.overlay];
-                let had = asked.heap_bytes();
+                asking.room(asked, 1)?;
                 asked.push(found.at);
-                listed += asked.heap_bytes() - had;
-                asking.resize(work, listed)?;
             }
         }
         let mut places = Vec::with_capacity(self.overlays.len());
@@ -300,9 +297,10 @@ impl Attributing {
             let paths: Vec<&[i32]> = asked.iter().map(|&at| overlay.values.path(at)).collect();
             let ordered = space.subject_order(&overlay.kind, &paths, work)?;
             placed += overlay.values.texts.len() * size_of::<u32>();
-            placing.resize(work, placed)?;
+            placing.resize(placed)?;
             let mut place = vec![u32::MAX; overlay.values.texts.len()];
             for (rank, &at) in ordered.iter().enumerate() {
+                work.tick()?;
                 place[asked[at as usize]] = rank as u32;
             }
             places.push(place);
@@ -331,18 +329,20 @@ impl Attributing {
             });
             let mut attributions = Held::new(work);
             for (_, found) in ranked {
+                work.tick()?;
                 let overlay = &self.overlays[found.overlay];
-                let attribution = Attribution {
+                let subject = overlay.values.path(found.at);
+                let bytes = overlay.name.len() + size_of_val(subject) + found.value.heap_bytes();
+                attributions.push_with(bytes, || Attribution {
                     state: found.state,
                     overlay: overlay.name.clone(),
-                    subject: overlay.values.path(found.at).to_vec(),
+                    subject: subject.to_vec(),
                     value: found.value,
-                };
-                attributions.push(attribution, work)?;
+                })?;
             }
             explanation.attributions = attributions.into_vec();
             pending.shrink(pending.bytes().saturating_sub(unplaced));
-            explanations.push(explanation, work)?;
+            explanations.push(explanation)?;
         }
         Ok(explanations)
     }
@@ -361,12 +361,10 @@ fn admitted(model: &Model, routes: &[(i32, Route)], work: &mut Work) -> Done<Gro
             Route::Source(source) if source == group => {
                 let owners = owners.of(group);
                 work.steps(owners.len())?;
-                admitted.extend(&group, owners.iter().copied(), work)?;
+                admitted.extend(group, owners.iter().copied())?;
             }
-            Route::Source(member) => admitted.push(&group, member, work)?,
-            Route::Crossing(node) => {
-                admitted.push(&group, model.subject_of[node as usize], work)?
-            }
+            Route::Source(member) => admitted.push(group, member)?,
+            Route::Crossing(node) => admitted.push(group, model.subject_of[node as usize])?,
         }
     }
     for members in admitted.values() {

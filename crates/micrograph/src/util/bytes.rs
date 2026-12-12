@@ -131,6 +131,35 @@ pub fn table_bytes<T>(capacity: usize) -> usize {
     (buckets * size_of::<T>()).next_multiple_of(align) + buckets + GROUP_WIDTH
 }
 
+/// The bytes of a table built for `entries` entries at once.
+pub fn table_bytes_for<T>(entries: usize) -> usize {
+    grown_table(0, 0, entries).map_or(0, table_bytes::<T>)
+}
+
+/// The capacity hashbrown grows a table of `len` entries in `capacity` to
+/// for `more` entries more, or none if they fit: buckets for the larger of
+/// what is asked and one more than it holds, a power of two holding 7
+/// entries per 8 from 8 buckets on. Exact for entries of 4 bytes or more in
+/// a table nothing was removed from; past that, [`crate::work::Ticket::room`]
+/// counts the excess once it is made.
+pub fn grown_table(len: usize, capacity: usize, more: usize) -> Option<usize> {
+    let need = len.checked_add(more).expect("a table within memory");
+    if need <= capacity {
+        return None;
+    }
+    let asked = need.max(capacity + 1);
+    let buckets = match asked {
+        0..4 => 4,
+        4..8 => 8,
+        _ => (asked * 8 / 7).next_power_of_two(),
+    };
+    Some(if buckets < 8 {
+        buckets - 1
+    } else {
+        buckets / 8 * 7
+    })
+}
+
 impl<K: HeapBytes, V: HeapBytes, S> HeapBytes for HashMap<K, V, S> {
     fn heap_bytes(&self) -> usize {
         table_bytes::<(K, V)>(self.capacity()) + each(self.keys()) + each(self.values())

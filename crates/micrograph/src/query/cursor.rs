@@ -127,7 +127,7 @@ impl Cursor {
         self.ended = true;
         self.items = None;
         let longest = self.fit(engine, largest)?;
-        if let Err(fail) = self.writing.resize(&mut self.work, longest) {
+        if let Err(fail) = self.writing.resize(longest) {
             if self.outcome.is_ok() {
                 self.fail(engine, fail)?;
             }
@@ -280,6 +280,11 @@ mod tests {
         chunks
     }
 
+    fn streamed_on(engine: &mut Engine, query: &str, options: RunOptions) -> Vec<Json> {
+        let mut cursor = started_with(engine, query, options);
+        drained(engine, &mut cursor, 0)
+    }
+
     fn streamed(query: &str, budget: f64, max_bytes: usize) -> Vec<Json> {
         let mut engine = engine();
         let mut cursor = started(&mut engine, query, budget);
@@ -425,23 +430,28 @@ mod tests {
             let some = items(&failed, "graphs");
             assert_eq!(some, all[..some.len()]);
             assert_eq!(ends_once_last(&failed)["error"]["kind"], "steps");
+            assert!(stat(&failed, "steps") <= budget as f64);
         }
     }
 
     #[test]
     fn fails_a_graph_stream_past_its_memory_keeping_the_items_before() {
-        let whole = streamed(&graphs(), f64::INFINITY, 0);
+        let warmed = || {
+            let mut engine = engine();
+            ran(&mut engine, &graphs());
+            engine
+        };
+        let whole = streamed_on(&mut warmed(), &graphs(), options(f64::INFINITY));
         let (all, held) = (items(&whole, "graphs"), stat(&whole, "held"));
         let mut midway = false;
-        for limit in (0..held as usize).rev().step_by(64) {
+        for limit in (0..held as usize).rev().step_by(16) {
             let mut options = options(f64::INFINITY);
             options.meter.memory_limit = limit as f64;
-            let mut engine = engine();
-            let mut cursor = started_with(&mut engine, &graphs(), options);
-            let failed = drained(&mut engine, &mut cursor, 0);
+            let failed = streamed_on(&mut warmed(), &graphs(), options);
             let some = items(&failed, "graphs");
             assert_eq!(some, all[..some.len()]);
             assert_eq!(ends_once_last(&failed)["error"]["kind"], "memory");
+            assert!(stat(&failed, "held") <= limit as f64);
             midway |= !some.is_empty();
         }
         assert!(midway);

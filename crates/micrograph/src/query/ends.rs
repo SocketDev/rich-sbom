@@ -234,15 +234,15 @@ mod tests {
         assert_eq!(work.chunks().bytes(), 0);
         let some = of((0..5000).step_by(2), 5000, work).expect("some");
         assert!(work.chunks().bytes() > 0);
-        assert!(work.held >= work.chunks().bytes() as f64);
-        let held = work.held;
+        assert!(work.held() >= work.chunks().bytes() as f64);
+        let held = work.held();
         let shared = some.clone();
         assert!(shared.shares(&some));
-        assert_eq!(work.held, held);
+        assert_eq!(work.held(), held);
         drop((some, shared));
-        work.chunks().prune();
+        work.prune_chunks();
         assert_eq!(work.chunks().bytes(), 0);
         of((0..5000).step_by(2), 5000, work).expect("again");
-        assert_eq!(work.held, held);
+        assert_eq!(work.held(), held);
     }
 }

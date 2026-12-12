@@ -43,4 +43,6 @@ pub use store::{Numbering, Prefix, Reached, ReadDocument, RecordWriter, Store, S
 pub use util::bytes::HeapBytes;
 pub use util::i_json::i_json_string;
 pub use util::js::{number as js_number, read_optional_number};
+#[cfg(feature = "measure")]
+pub use work::audit;
 pub use work::{Done, Fail, Meter, Rule, Stats};

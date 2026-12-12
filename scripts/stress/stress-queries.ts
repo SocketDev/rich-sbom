@@ -1,5 +1,3 @@
-import { constants } from 'node:buffer'
-
 import { Q } from '@socketsecurity/micrograph/graph-query'
 
 import { STRESS_REGISTRY } from './stress-graph.js'
@@ -25,8 +23,7 @@ export const STRESS_EXPLAINED: readonly string[] = Object.entries(STRESS_REGISTR
 
 export type StressParams = { readonly hot: readonly string[]; readonly many: readonly string[]; readonly top: readonly string[] }
 
-// `listsFirst`: may refuse for steps before listing, while within the budget (B3).
-export type StressQuery = { readonly name: string; readonly expr: QueryExpr<GraphQuerySort>; readonly listsFirst?: true }
+export type StressQuery = { readonly name: string; readonly expr: QueryExpr<GraphQuerySort> }
 
 export function stressQueries(explained: readonly string[]): StressQuery[] {
   const named = (param: keyof StressParams): NodesExpr => Q.named('package', 'id', Q.param(param))
@@ -41,14 +38,14 @@ export function stressQueries(explained: readonly string[]): StressQuery[] {
     { name: 'dependents.many', expr: Q.dependents(many, undefined, 'all') },
     { name: 'dependencies.top', expr: Q.dependencies(top, undefined, 'all') },
     { name: 'dependencies.many', expr: Q.dependencies(many, undefined, 'all') },
-    { name: 'why.hot', expr: Q.why(hot, 3, { cross: 'all', total: true }), listsFirst: true },
-    { name: 'why.many', expr: Q.why(many, 3, { cross: 'all', total: true, bySource: true }), listsFirst: true },
+    { name: 'why.hot', expr: Q.why(hot, 3, { cross: 'all', total: true }) },
+    { name: 'why.many', expr: Q.why(many, 3, { cross: 'all', total: true, bySource: true }) },
     { name: 'explain.hot', expr: Q.explain(hot, explained, { cross: 'all' }) },
     { name: 'explain.many', expr: Q.explain(many, explained, { cross: 'all' }) },
     { name: 'dropped.hot', expr: Q.dropped(hot, { cross: 'all' }) },
     { name: 'dropped.many', expr: Q.dropped(many, { cross: 'all', bySource: true }) },
-    { name: 'shortest.hot', expr: paths(hot).shortest(3), listsFirst: true },
-    { name: 'shortest.many', expr: paths(many).shortest(3), listsFirst: true },
+    { name: 'shortest.hot', expr: paths(hot).shortest(3) },
+    { name: 'shortest.many', expr: paths(many).shortest(3) },
     { name: 'count.hot', expr: paths(hot).count() },
     { name: 'count.many', expr: paths(many).count() },
     { name: 'graph.hot', expr: paths(hot).graph() },
@@ -167,32 +164,30 @@ export function stressEnded(run: StressRun): Ended {
   return run.listing && run.outcome === 'ok' ? run.listing : run
 }
 
-/**
- * A refusal for a limit the run was not past breaks B2, B4 or B5, which refuse only past it; B3 lets
- * a listing query refuse for steps early, and B5 refuses what passes the host's largest string at any size.
- */
-export function stressLimitBreaks(query: StressQuery, limits: StressLimits, run: StressRun): string[] {
+/** B2 and B5 refuse before a charge would pass the limit, so no run's `steps` or `held` passes it; B4 refuses only past the time limit. */
+export function stressLimitBreaks(limits: StressLimits, run: StressRun): string[] {
   const { outcome, stats } = stressEnded(run)
-  if (outcome === 'steps' && !query.listsFirst && !(stats.steps > limits.budget)) {
-    return [`refused for steps at ${stats.steps}, within a budget of ${limits.budget}`]
+  const breaks: string[] = []
+  if (stats.steps > limits.budget) {
+    breaks.push(`spent ${stats.steps} steps, past a budget of ${limits.budget}`)
   }
-  if (outcome === 'memory' && limits.memoryLimit < constants.MAX_STRING_LENGTH && !(stats.held > limits.memoryLimit)) {
-    return [`refused for memory holding ${stats.held} bytes, within a limit of ${limits.memoryLimit}`]
+  if (stats.held > limits.memoryLimit) {
+    breaks.push(`held ${stats.held} bytes, past a limit of ${limits.memoryLimit}`)
   }
   if (outcome === 'time' && !(stats.ms > limits.timeLimitMs)) {
-    return [`refused for time at ${stats.ms} ms, within a limit of ${limits.timeLimitMs} ms`]
+    breaks.push(`refused for time at ${stats.ms} ms, within a limit of ${limits.timeLimitMs} ms`)
   }
-  return []
+  return breaks
 }
 
-/** How far past the limit it names a refused run went; B2, B4 and B5 bound none. */
+/** How close to the limit it names a refused run came, or how late past a time limit. */
 export function stressOvershoot(limits: StressLimits, run: StressRun): string | undefined {
   const { outcome, stats } = stressEnded(run)
   switch (outcome) {
     case 'steps':
-      return `${stats.steps - limits.budget} steps past the budget`
+      return `${limits.budget - stats.steps} steps left of the budget`
     case 'memory':
-      return `${stats.held - limits.memoryLimit} bytes held past the limit`
+      return `${limits.memoryLimit - stats.held} bytes left of the limit`
     case 'time':
       return `${Math.round(stats.ms - limits.timeLimitMs)} ms past the limit`
     default:

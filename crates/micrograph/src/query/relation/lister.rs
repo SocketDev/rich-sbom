@@ -26,9 +26,9 @@ impl Shared {
         let count = relation.below.count();
         let edges = relation.edges.targets.len();
         work.steps(2 * (states + edges) + count)?;
-        let held = work.take((3 * states + 1 + edges + count) * size_of::<u32>())?;
+        let mut held = work.take((2 * states + count) * size_of::<u32>())?;
         Ok(Shared {
-            leading: reverse_of(states, &relation.edges),
+            leading: reverse_of(states, &relation.edges, &mut held, work)?,
             nearest: vec![NONE; states],
             depth: vec![NONE; states],
             live: vec![0; count],
@@ -108,13 +108,13 @@ impl<'a> Lister<'a> {
             held: work.ticket(),
         };
         lister.nearest(is_target, work)?;
-        lister.counted(work)?;
+        lister.counted()?;
         lister.reach(lists, work)?;
         lister.pending = BinaryHeap::new();
         lister.found = Vec::new();
         lister.ways = Vec::new();
         lister.settling = Vec::new();
-        lister.counted(work)?;
+        lister.counted()?;
         Ok(lister)
     }
 
@@ -125,6 +125,7 @@ impl<'a> Lister<'a> {
         for (state, &node) in relation.nodes.iter().enumerate() {
             if is_target(node) {
                 shared.nearest[state] = 1;
+                self.held.room(&mut self.reached, 1)?;
                 self.reached.push(state as i32);
             }
         }
@@ -138,6 +139,7 @@ impl<'a> Lister<'a> {
             for &from in from {
                 if shared.nearest[from as usize] == NONE {
                     shared.nearest[from as usize] = length;
+                    self.held.room(&mut self.reached, 1)?;
                     self.reached.push(from);
                 }
             }
@@ -145,7 +147,7 @@ impl<'a> Lister<'a> {
         Ok(())
     }
 
-    fn counted(&mut self, work: &mut Work) -> Done<()> {
+    fn counted(&mut self) -> Done<()> {
         let bytes = self.reached.heap_bytes()
             + table_bytes::<(i32, Entry)>(self.entries.capacity())
             + self.values.heap_bytes()
@@ -157,7 +159,7 @@ impl<'a> Lister<'a> {
             + self.trees.bytes()
             + self.spans.heap_bytes()
             + self.lengths.heap_bytes();
-        self.held.resize(work, bytes)
+        self.held.resize(bytes)
     }
 
     fn states(&self) -> usize {
@@ -210,7 +212,7 @@ impl<'a> Lister<'a> {
                 work.steps(list.len())?;
                 for &(_, root) in list {
                     if self.fits(0, root, bound) {
-                        self.ask(root, bound);
+                        self.ask(root, bound)?;
                     }
                 }
             }
@@ -242,17 +244,22 @@ impl<'a> Lister<'a> {
         Ok(())
     }
 
-    fn ask(&mut self, entry: i32, bound: u32) {
+    fn ask(&mut self, entry: i32, bound: u32) -> Done<()> {
+        if !self.entries.contains_key(&entry) {
+            self.held.room(&mut self.entries, 1)?;
+        }
         let asked = self.entries.entry(entry).or_default();
         if asked.complete || bound <= asked.bound || bound <= asked.want {
-            return;
+            return Ok(());
         }
         let fresh = asked.want <= asked.bound;
         asked.want = bound;
         if fresh {
             let component = self.relation.component(entry) as u32;
+            self.held.room(&mut self.pending, 1)?;
             self.pending.push((component, entry));
         }
+        Ok(())
     }
 
     // Components pop upstream first, so every bound asked of an entry is in before its search;
@@ -265,8 +272,9 @@ impl<'a> Lister<'a> {
             let Ok(end) = u32::try_from(self.ways.len()) else {
                 return crate::work::error("More ways than an index can name");
             };
+            self.held.room(&mut self.settling, 1)?;
             self.settling.push((entry, end, complete));
-            self.counted(work)?;
+            self.counted()?;
         }
         let mut values = Vec::new();
         let mut scratch = work.ticket();
@@ -295,8 +303,9 @@ impl<'a> Lister<'a> {
                     values.push(length);
                 }
             }
-            scratch.resize(work, values.heap_bytes())?;
+            scratch.resize(values.heap_bytes())?;
             complete |= ranked(&mut values, self.cap, work)?;
+            self.held.room(&mut self.values, values.len())?;
             let start = stored(&mut self.values, &values)?;
             let found = self.entries.get_mut(&entry).expect("a settled entry");
             self.stale += found.len as usize;
@@ -307,7 +316,7 @@ impl<'a> Lister<'a> {
                 start,
                 len: values.len() as u32,
             };
-            self.counted(work)?;
+            self.counted()?;
         }
         if 2 * self.stale > self.values.len() {
             self.compact(work)?;
@@ -322,12 +331,14 @@ impl<'a> Lister<'a> {
         let mut complete = true;
         self.found.clear();
         self.shared.depth[entry as usize] = 0;
+        self.held.room(&mut self.found, 1)?;
         self.found.push(entry);
         let mut head = 0;
         while let Some(&state) = self.found.get(head) {
             head += 1;
             let depth = self.shared.depth[state as usize];
             if self.shared.nearest[state as usize] == 1 {
+                self.held.room(&mut self.ways, 1)?;
                 self.ways.push((TARGET, depth));
             }
             let out = relation.edges.of(state);
@@ -336,11 +347,13 @@ impl<'a> Lister<'a> {
                 if relation.component(to) == component {
                     if self.shared.depth[to as usize] == NONE && self.fits(depth + 1, to, bound) {
                         self.shared.depth[to as usize] = depth + 1;
+                        self.held.room(&mut self.found, 1)?;
                         self.found.push(to);
                     }
                 } else if self.shared.nearest[to as usize] != NONE {
                     if self.fits(depth + 1, to, bound) {
-                        self.ask(to, bound - depth - 1);
+                        self.ask(to, bound - depth - 1)?;
+                        self.held.room(&mut self.ways, 1)?;
                         self.ways.push((to, depth));
                     } else {
                         complete = false;
@@ -366,7 +379,7 @@ impl<'a> Lister<'a> {
         }
         self.values = values;
         self.stale = 0;
-        self.counted(work)
+        self.counted()
     }
 
     pub(super) fn starts(&self, roots: &[(i32, i32)], work: &mut Work) -> Done<Starts> {
@@ -408,10 +421,19 @@ impl<'a> Lister<'a> {
         let shared = &mut *self.shared;
         let nearest = &shared.nearest;
         let admits = |depth, state| fits(nearest, depth, state, bound);
-        relation.tree(entry, admits, &mut shared.depth, &mut self.trees, work)?;
+        relation.tree(
+            entry,
+            admits,
+            &mut shared.depth,
+            &mut self.trees,
+            &mut self.held,
+            work,
+        )?;
         if self.states() + self.trees.size() >= NONE as usize {
             return crate::work::error("More places than an index can name");
         }
+        let more = self.trees.size() - self.spans.len();
+        self.held.room(&mut self.spans, more)?;
         self.spans.resize(self.trees.size(), (0, 0));
         let mut values = Vec::new();
         let mut scratch = work.ticket();
@@ -435,8 +457,9 @@ impl<'a> Lister<'a> {
                     values.push(length + 1);
                 }
             }
-            scratch.resize(work, values.heap_bytes())?;
+            scratch.resize(values.heap_bytes())?;
             ranked(&mut values, self.cap, work)?;
+            self.held.room(&mut self.lengths, values.len())?;
             let start = stored(&mut self.lengths, &values)?;
             self.spans[at] = (start, values.len() as u32);
         }
@@ -444,8 +467,9 @@ impl<'a> Lister<'a> {
             self.shared.depth[state as usize] = NONE;
         }
         debug_assert_eq!(self.tree_lengths(root), self.entry_lengths(entry));
+        self.held.room(&mut self.roots, 1)?;
         self.roots.insert(entry, root as u32);
-        self.counted(work)?;
+        self.counted()?;
         Ok(root)
     }
 

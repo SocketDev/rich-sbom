@@ -237,7 +237,7 @@ describe('stream', () => {
       const end = endOf(chunks)
       expect(chunks).toEqual([end])
       expect(end).toMatchObject({ status: 'error', error: { kind: 'steps' }, problems: expect.any(Array) })
-      expect(end.stats.steps).toBeGreaterThan(0)
+      expect(end.stats.steps).toBe(0)
       const failed = await engine.run(engine.compile(query), { budget: 0 })
       expect(failed).toMatchObject({ ok: false, error: end.status === 'error' ? end.error : {} })
     }
