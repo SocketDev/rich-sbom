@@ -311,13 +311,9 @@ impl NativeLoaded {
         Ok(StoreTask::of(self.store.clone(), move |_| {
             intact(&loaded, Some(extent))?;
             // A copy, so the walk leaves the held values free to change.
-            let (held_paths, held_texts) = match held_overlay {
-                None => (HashSet::new(), (Vec::new(), Vec::new())),
-                Some(at) => held.reading(|held| {
-                    let paths: HashSet<Vec<i32>> =
-                        held.paths(at as usize).map(<[i32]>::to_vec).collect();
-                    (paths, held.texts(at as usize, &numbering))
-                })?,
+            let (held_positions, held_texts) = match held_overlay {
+                None => (Vec::new(), Vec::new()),
+                Some(at) => held.reading(|held| held.texts(at as usize, &numbering))?,
             };
             let mut bound = locked(&loaded.bound);
             let values = loaded.read_bound(&mut bound, |bound| {
@@ -342,16 +338,14 @@ impl NativeLoaded {
                     .ok_or_else(|| Fail::Error(format!("The spec has no subject kind {kind}")))?
                     .kinds
                     .len();
+                let shadowed: HashSet<&[i32]> = held_positions.chunks(width).collect();
                 let (mut nodes, mut subject) = (Vec::new(), Vec::new());
                 loaded.each_at(overlay as usize, &mut |pool, path, value| {
-                    nodes_at(read, spec, path, &mut nodes)?;
-                    if held_paths.contains(&nodes) {
-                        return Ok(());
-                    }
                     subject.clear();
                     match to {
                         None => subject.extend_from_slice(path),
                         Some(to) => {
+                            nodes_at(read, spec, path, &mut nodes)?;
                             for &node in &nodes {
                                 subject.push(to.position(node).ok_or_else(|| {
                                     Fail::Error(
@@ -362,6 +356,9 @@ impl NativeLoaded {
                             }
                         }
                     }
+                    if shadowed.contains(subject.as_slice()) {
+                        return Ok(());
+                    }
                     for &value in held_values(repeatable, pool, &value) {
                         values.paths.extend_from_slice(&subject);
                         values.starts.push(values.paths.len() as u32);
@@ -369,8 +366,7 @@ impl NativeLoaded {
                     }
                     Ok(())
                 })?;
-                let (positions, texts) = held_texts;
-                for (text, path) in texts.into_iter().zip(positions.chunks(width)) {
+                for (text, path) in held_texts.into_iter().zip(held_positions.chunks(width)) {
                     values.paths.extend_from_slice(path);
                     values.starts.push(values.paths.len() as u32);
                     values.texts.push(text);
