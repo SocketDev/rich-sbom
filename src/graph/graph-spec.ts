@@ -157,8 +157,6 @@ export type GraphDeclaredOverlay = {
   readonly subject: string
   readonly repeatable: boolean
   readonly value: GraphValueType
-  // `agree`: values that meet on one subject must be equal.
-  readonly merge: 'agree'
   readonly written: boolean
 }
 
@@ -600,9 +598,6 @@ export function compileOverlaySet(
       }
       refuseSlash(name, where)
       names.add(name)
-      if (spec['merge'] !== undefined && spec['merge'] !== 'agree') {
-        fail(where, 'has no merge rule but agree')
-      }
       const subject = text(spec['subject'], `${where}.subject`)
       if (!subjects.includes(subject)) {
         fail(where, `has no subject kind ${subject}`)
@@ -621,7 +616,6 @@ export function compileOverlaySet(
         subject,
         repeatable,
         value,
-        merge: 'agree',
         written: flag(spec['written'], `${where}.written`, true),
       }
     },

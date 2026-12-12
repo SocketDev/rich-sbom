@@ -249,11 +249,6 @@ pub fn overlay_set(
             return fail(&place, "is named as a shared type");
         }
         refuse_slash(&name, &place)?;
-        match entry.get("merge") {
-            None => {}
-            Some(Json::String(merge)) if merge == "agree" => {}
-            Some(_) => return fail(&place, "has no merge rule but agree"),
-        }
         let subject = text(entry.get("subject"), &format!("{place}.subject"))?.to_string();
         if !subjects.contains(&subject) {
             return fail(&place, &format!("has no subject kind {subject}"));

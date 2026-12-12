@@ -19,7 +19,6 @@
       "value": {
         "ref": "mavenScope"
       },
-      "merge": "agree",
       "written": true
     },
     {
@@ -29,7 +28,6 @@
       "value": {
         "type": "true"
       },
-      "merge": "agree",
       "written": true
     },
     {
@@ -39,7 +37,6 @@
       "value": {
         "type": "true"
       },
-      "merge": "agree",
       "written": true
     },
     {
@@ -49,7 +46,6 @@
       "value": {
         "type": "true"
       },
-      "merge": "agree",
       "written": true
     }
   ]

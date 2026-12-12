@@ -41,7 +41,6 @@
       "value": {
         "ref": "generatedBy"
       },
-      "merge": "agree",
       "written": true
     },
     {
@@ -54,7 +53,6 @@
           "type": "string"
         }
       },
-      "merge": "agree",
       "written": true
     },
     {
@@ -64,7 +62,6 @@
       "value": {
         "ref": "location"
       },
-      "merge": "agree",
       "written": true
     },
     {
@@ -74,7 +71,6 @@
       "value": {
         "ref": "location"
       },
-      "merge": "agree",
       "written": true
     },
     {
@@ -84,7 +80,6 @@
       "value": {
         "ref": "location"
       },
-      "merge": "agree",
       "written": true
     }
   ]
