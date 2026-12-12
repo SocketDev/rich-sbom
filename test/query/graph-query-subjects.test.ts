@@ -4,7 +4,7 @@ import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
 import { Q } from '../../src/query/graph-query.js'
 import { GraphOverlays } from '../../src/overlay/overlay.js'
 import { defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
-import { ATLAS_OVERLAY_SPECS } from '../helpers/test-atlas-overlays.generated.js'
+import { ATLAS_OVERLAY_DECLARATIONS } from '../helpers/test-atlas-overlays.generated.js'
 import { queryEngine, queryPaths, subjectPaths, valueOf } from '../helpers/test-query.js'
 import { randomModules, reactorRecords } from '../helpers/test-utils.js'
 import { ATLAS, ATLAS_BUILT_INS, loadedAtlas, randomAtlas } from '../helpers/test-atlas-docs.js'
@@ -119,7 +119,7 @@ describe('subject sets over a spec of another format', () => {
   })
 })
 
-const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
+const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_DECLARATIONS)
 
 describe('overlay filters over a spec of another format', () => {
   it('finds the subjects an overlay value holds for', async () => {

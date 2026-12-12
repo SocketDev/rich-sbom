@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import {
-  MICRO_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
 import { MicroSBOMStore } from '../../src/store/store.js'
@@ -10,18 +10,17 @@ import { SPDX_DOCUMENTS, SPDX_FULL, SPDX_NAMESPACE, SPDX_NOASSERTION_BESIDE } fr
 import { identity, newStore, reactor } from '../helpers/test-utils.js'
 import { SPDXError } from '../../src/spdx/spdx-document.js'
 import { spdxDifference } from '../../src/spdx/spdx-equivalence.js'
-import { SPDX_OVERLAYS } from '../../src/spdx/spdx-overlays.js'
+import { SPDX_OVERLAY_DECLARATIONS } from '../../src/spdx/spdx-overlays.js'
 import { addSPDX } from '../../src/spdx/spdx-read.js'
 import { writeSPDX } from '../../src/spdx/spdx-write.js'
 
-import type { MicroSBOMOverlayValues } from '../../src/overlay/overlay-registry.js'
-import type { SPDXOverlayValues } from '../../src/spdx/spdx-overlays.js'
+import type { GraphOverlayValues } from '../../src/overlay/overlay-registry.js'
 
-type Values = MicroSBOMOverlayValues & SPDXOverlayValues
+type Values = GraphOverlayValues<typeof REGISTRY>
 
-const REGISTRY = defineGraphOverlayRegistry<Values>({
-  ...MICRO_SBOM_OVERLAYS,
-  ...SPDX_OVERLAYS,
+const REGISTRY = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...SPDX_OVERLAY_DECLARATIONS,
 })
 
 function emptyOverlays() {

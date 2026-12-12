@@ -1,10 +1,10 @@
 import { defineMicroSBOMRegistry } from '../overlay/overlay-registry.js'
 import {
   MAVEN_SCOPE_VALUES,
-  SOCKET_OVERLAY_SPECS,
+  SOCKET_OVERLAY_DECLARATIONS,
 } from './socket-overlays.generated.js'
 
-import type { MicroSBOMRegistry } from '../overlay/overlay-registry.js'
+import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import type {
   MavenScope,
   SocketOverlayValues,
@@ -14,10 +14,10 @@ export type {
   MavenScope,
   SocketOverlayValues,
 } from './socket-overlays.generated.js'
-export { SOCKET_OVERLAY_SPECS }
+export { SOCKET_OVERLAY_DECLARATIONS }
 
-export const SOCKET_OVERLAYS: MicroSBOMRegistry<SocketOverlayValues> =
-  defineMicroSBOMRegistry(SOCKET_OVERLAY_SPECS)
+export const SOCKET_OVERLAYS: GraphOverlayRegistry<SocketOverlayValues> =
+  defineMicroSBOMRegistry(SOCKET_OVERLAY_DECLARATIONS)
 
 export const MAVEN_SCOPES: readonly MavenScope[] = MAVEN_SCOPE_VALUES
 

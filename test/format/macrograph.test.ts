@@ -5,7 +5,11 @@ import { describe, expect, it } from 'vitest'
 import { isObject } from '../../src/format/document.js'
 import { macrographText, microSBOMMacrograph } from '../../src/format/macrograph.js'
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
-import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
+import {
+  MICRO_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAY_DECLARATIONS,
+  defineGraphOverlayRegistry,
+} from '../../src/overlay/overlay-registry.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../../src/overlay/overlay-records.js'
 import { GraphOverlayError } from '../../src/overlay/overlay-forms.js'
 import { GRAPH_MAX_DEPTH } from '../../src/util/i-json.js'
@@ -25,24 +29,11 @@ import {
 } from '../helpers/test-utils.js'
 
 import type { MicroSBOMMacrograph } from '../../src/format/macrograph.js'
-import type {
-  MicroSBOMOverlayValues,
-  GraphOverlayRegistry,
-} from '../../src/overlay/overlay-registry.js'
+import type { JsonValue } from '../../src/util/canonical-json.js'
 import type { MicroSBOMStore } from '../../src/store/store.js'
 
-type Advisory = { id: string }
-
-type HostValues = MicroSBOMOverlayValues & {
-  'example.advisory': Advisory
-  'example.affects': Advisory
-  'example.dev': true
-  'example.notes': string
-  'example.paths': string
-}
-
-const HOST: GraphOverlayRegistry<HostValues> = {
-  ...MICRO_SBOM_OVERLAYS,
+const HOST = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
   'example.advisory': { shared: true, value: { type: 'json' } },
   'example.affects': {
     subject: 'package',
@@ -60,18 +51,16 @@ const HOST: GraphOverlayRegistry<HostValues> = {
     value: { type: 'json' },
   },
   'example.paths': { subject: 'use', repeatable: true, value: { type: 'string' } },
-}
+})
 
-type AnyValues = MicroSBOMOverlayValues & { 'example.any': unknown }
-
-const ANY: GraphOverlayRegistry<AnyValues> = {
-  ...MICRO_SBOM_OVERLAYS,
+const ANY = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
   'example.any': {
     subject: 'producer',
     repeatable: false,
     value: { type: 'json' },
   },
-}
+})
 
 function macrographOf(store: MicroSBOMStore<string>): Promise<MicroSBOMMacrograph> {
   return microSBOMMacrograph(new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS))
@@ -289,17 +278,15 @@ describe('microSBOMMacrograph', () => {
   })
 
   it('leaves out the values of an overlay that is not written', async () => {
-    const registry: GraphOverlayRegistry<
-      MicroSBOMOverlayValues & { 'example.hidden': string }
-    > = {
-      ...MICRO_SBOM_OVERLAYS,
+    const registry = defineGraphOverlayRegistry({
+      ...MICRO_SBOM_OVERLAY_DECLARATIONS,
       'example.hidden': {
         subject: 'package',
         repeatable: false,
         value: { type: 'json' },
         written: false,
       },
-    }
+    })
     const { store } = reactor(newStore())
     const overlays = new MicroSBOMOverlays(store, registry)
     const [first = -1] = (await store.numbering()).table('package')
@@ -387,11 +374,11 @@ describe('the spec', () => {
 describe('macrographText', () => {
   it('writes values with their members in code-unit order', async () => {
     const { store, producer, workspace, app } = replaced(newStore())
-    const overlays = new MicroSBOMOverlays(store, {
-      ...MICRO_SBOM_OVERLAYS,
+    const overlays = new MicroSBOMOverlays(store, defineGraphOverlayRegistry({
+      ...MICRO_SBOM_OVERLAY_DECLARATIONS,
       '9': { subject: 'producer', repeatable: false, value: { type: 'json' } },
       '10': { subject: 'producer', repeatable: false, value: { type: 'json' } },
-    })
+    }))
     overlays.set('9', [producer], 'nine')
     overlays.set('10', [producer], 'ten')
     overlays.set('environment', [producer, workspace], { zeta: '1', alpha: '2' })
@@ -413,15 +400,15 @@ describe('macrographText', () => {
 
   it('writes overlays named like object members', async () => {
     const { store, producer } = replaced(newStore())
-    const overlays = new MicroSBOMOverlays(store, {
-      ...MICRO_SBOM_OVERLAYS,
+    const overlays = new MicroSBOMOverlays(store, defineGraphOverlayRegistry({
+      ...MICRO_SBOM_OVERLAY_DECLARATIONS,
       ['__proto__']: {
         subject: 'producer',
         repeatable: false,
         value: { type: 'json' },
       },
       constructor: { subject: 'producer', repeatable: false, value: { type: 'json' } },
-    })
+    }))
     overlays.set('__proto__', [producer], 'prototype')
     overlays.set('constructor', [producer], 'made')
     const macrograph = await microSBOMMacrograph(overlays)
@@ -437,11 +424,11 @@ describe('macrographText', () => {
 
   it('groups overlays in namespaces named like object members', async () => {
     const { store, producer } = replaced(newStore())
-    const overlays = new MicroSBOMOverlays(store, {
-      ...MICRO_SBOM_OVERLAYS,
+    const overlays = new MicroSBOMOverlays(store, defineGraphOverlayRegistry({
+      ...MICRO_SBOM_OVERLAY_DECLARATIONS,
       '__proto__.a': { subject: 'producer', repeatable: false, value: { type: 'json' } },
       'toString.b': { subject: 'producer', repeatable: false, value: { type: 'json' } },
-    })
+    }))
     overlays.set('__proto__.a', [producer], 'x')
     overlays.set('toString.b', [producer], 'y')
     const written = (await microSBOMMacrograph(overlays)).producers[0]?.overlays ?? {}
@@ -454,10 +441,10 @@ describe('macrographText', () => {
 
   it('refuses a registry naming an overlay as the namespace of another', async () => {
     const { store, producer, workspace } = replaced(newStore())
-    const overlays = new MicroSBOMOverlays(store, {
-      ...MICRO_SBOM_OVERLAYS,
+    const overlays = new MicroSBOMOverlays(store, defineGraphOverlayRegistry({
+      ...MICRO_SBOM_OVERLAY_DECLARATIONS,
       'producer.notes': { subject: 'workspace', repeatable: false, value: { type: 'json' } },
-    })
+    }))
     overlays.set('producer.notes', [producer, workspace], 'y')
     await expect(microSBOMMacrograph(overlays)).rejects.toThrow(
       /Overlay producer is named as the namespace of producer.notes/,
@@ -468,7 +455,7 @@ describe('macrographText', () => {
     const { store, producer } = replaced(newStore())
     const overlays = new MicroSBOMOverlays(store, ANY)
     const nested = (depth: number) => {
-      let deep: unknown = 1
+      let deep: JsonValue = 1
       for (let level = 0; level < depth; level++) {
         deep = level % 2 ? { a: deep } : [deep]
       }
@@ -491,7 +478,7 @@ describe('macrographText', () => {
   it('lays out a macrograph as deep as the limit, and refuses one deeper', () => {
     // The root, producers, a producer and its overlays hold the value.
     const nested = (depth: number): MicroSBOMMacrograph => {
-      let deep: unknown = 1
+      let deep: JsonValue = 1
       for (let level = 4; level < depth; level++) {
         deep = [deep]
       }
@@ -507,7 +494,7 @@ describe('macrographText', () => {
   it('writes an empty list or object as one, however deep', async () => {
     const { store, producer } = replaced(newStore())
     const overlays = new MicroSBOMOverlays(store, ANY)
-    let deep: unknown = { list: [], object: {} }
+    let deep: JsonValue = { list: [], object: {} }
     for (let level = 0; level < 40; level++) {
       deep = { a: deep }
     }

@@ -2,7 +2,7 @@
 
 MicroSBOM micrographs and macrographs against CycloneDX and SPDX.
 
-<!-- sizes f5e7cb94d2c0aa45 401a15a1f8ce32b1 -->
+<!-- sizes 1f0600d8cbd91b9e 401a15a1f8ce32b1 -->
 | Input | micrograph | macrograph | CycloneDX JSON | CycloneDX XML | SPDX JSON | SPDX tag-value |
 |---|---:|---:|---:|---:|---:|---:|
 | [minikube 1.23.1](https://raw.githubusercontent.com/CycloneDX/cyclonedx-gomod/d304d8972498c45eaa8c3ba4eb2fc7946f56a0ab/examples/mod_minikube-v1.23.1.bom.json) (cyclonedx-gomod, a development build) | 63.5 kB / 14.0 kB | 103.3 kB / 14.1 kB | 147.2 kB / 15.1 kB | 211.9 kB / 15.5 kB | *128.5 kB / 6.3 kB* | *103.5 kB / 6.5 kB* |

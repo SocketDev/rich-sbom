@@ -150,6 +150,10 @@
       "types": "./dist/overlay/overlay-registry.d.ts",
       "default": "./dist/overlay/overlay-registry.js"
     },
+    "./overlay-type-declarations": {
+      "types": "./dist/overlay/overlay-type-declarations.d.ts",
+      "default": "./dist/overlay/overlay-type-declarations.js"
+    },
     "./refine-in-order": {
       "types": "./dist/util/refine-in-order.d.ts",
       "default": "./dist/util/refine-in-order.js"

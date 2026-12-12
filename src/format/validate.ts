@@ -2,7 +2,7 @@ import { MICRO_SBOM_SPEC } from './document.js'
 import { engine } from '../engine/engine.js'
 import { graphTextBytes, graphUnknownParts } from '../graph/graph-builder.js'
 import { graphOverlayEngineError, nativeOverlayRegistries } from '../overlay/document-overlays.js'
-import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
+import { checkGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { MICRO_SBOM_BUILT_INS } from './micro-sbom-built-ins.js'
 
 import type { GraphUnknownPart } from '../graph/graph-builder.js'
@@ -85,7 +85,7 @@ export async function microSBOMValidation<Values>(
   registry: GraphOverlayRegistry<Values>,
   { lockfileForm = true, itemBudget, treeBudget }: MicroSBOMValidateOptions = {},
 ): Promise<MicroSBOMValidation> {
-  defineGraphOverlayRegistry(registry)
+  checkGraphOverlayRegistry(registry)
   const bytes = graphTextBytes(document)
   let validation: NativeValidation
   try {

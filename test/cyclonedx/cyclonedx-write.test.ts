@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import {
-  MICRO_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
 import { MicroSBOMStore } from '../../src/store/store.js'
@@ -13,19 +13,18 @@ import {
 import { identity, newStore, reactor } from '../helpers/test-utils.js'
 import { CycloneDXError } from '../../src/cyclonedx/cyclonedx-bom.js'
 import { cycloneDXDifference } from '../../src/cyclonedx/cyclonedx-equivalence.js'
-import { CYCLONEDX_OVERLAYS } from '../../src/cyclonedx/cyclonedx-overlays.js'
+import { CYCLONEDX_OVERLAY_DECLARATIONS } from '../../src/cyclonedx/cyclonedx-overlays.js'
 import { addCycloneDX } from '../../src/cyclonedx/cyclonedx-read.js'
 import { writeCycloneDX } from '../../src/cyclonedx/cyclonedx-write.js'
 
 import type { MicroSBOMListFlags } from '../../src/format/document.js'
-import type { MicroSBOMOverlayValues } from '../../src/overlay/overlay-registry.js'
-import type { CycloneDXOverlayValues } from '../../src/cyclonedx/cyclonedx-overlays.js'
+import type { GraphOverlayValues } from '../../src/overlay/overlay-registry.js'
 
-type Values = MicroSBOMOverlayValues & CycloneDXOverlayValues
+type Values = GraphOverlayValues<typeof REGISTRY>
 
-const REGISTRY = defineGraphOverlayRegistry<Values>({
-  ...MICRO_SBOM_OVERLAYS,
-  ...CYCLONEDX_OVERLAYS,
+const REGISTRY = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...CYCLONEDX_OVERLAY_DECLARATIONS,
 })
 
 function emptyOverlays() {

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
-import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
+import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 import { GraphQueryEngine, Q, collectGraphQuery } from '../../src/query/graph-query.js'
 import { FAILUREACCESS, example } from '../helpers/test-domain.js'
 import { NATIVE, documentText, listedResult, listedValue, queryEngine } from '../helpers/test-query.js'
@@ -103,7 +103,7 @@ function bytesOf(item: unknown): number {
 
 async function explaining(): Promise<GraphQueryEngine> {
   const doc = JSON.parse(example('micro-sbom.md'))
-  const overlays = await MicroSBOMOverlays.load(doc, identity, defineGraphOverlayRegistry(MICRO_SBOM_OVERLAYS))
+  const overlays = await MicroSBOMOverlays.load(doc, identity, MICRO_SBOM_OVERLAYS)
   return queryEngine(MICRO_SBOM_SPEC, doc, { overlays })
 }
 

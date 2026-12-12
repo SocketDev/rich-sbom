@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
 import { type GraphOverlayView, Q } from '../../src/query/graph-query.js'
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
-import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
+import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 import { ATLAS, atlas } from '../helpers/test-atlas-docs.js'
 import { FAILUREACCESS, dependenciesOf, example as exampleText, exampleDoc } from '../helpers/test-domain.js'
 import { referencePaths } from '../helpers/test-paths-reference.js'
@@ -17,7 +17,7 @@ const PACKAGE = Q.nodes('package', 'id', FAILUREACCESS)
 
 async function example() {
   const doc = JSON.parse(exampleText('micro-sbom.md'))
-  const overlays = await MicroSBOMOverlays.load(doc, identity, defineGraphOverlayRegistry(MICRO_SBOM_OVERLAYS))
+  const overlays = await MicroSBOMOverlays.load(doc, identity, MICRO_SBOM_OVERLAYS)
   return queryEngine(MICRO_SBOM_SPEC, doc, { overlays })
 }
 

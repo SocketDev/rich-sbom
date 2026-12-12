@@ -5,7 +5,7 @@ import { GraphOverlays } from '../../src/overlay/overlay.js'
 import { defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 import { laidOut } from './test-record-list.js'
 import { compiledSpec } from './test-spec-source.js'
-import { ATLAS_OVERLAY_SPECS } from './test-atlas-overlays.generated.js'
+import { ATLAS_OVERLAY_DECLARATIONS } from './test-atlas-overlays.generated.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from './test-atlas.generated.js'
 
 import type { GraphSpec } from '../../src/graph/graph-spec.js'
@@ -33,7 +33,7 @@ export const ATLAS_HOPS = compiledSpec({
   ...atlasJson,
   subjects: { ...atlasJson.subjects, hop: [{ block: 'stop' }, { slot: 'next' }] },
 })
-export const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
+export const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_DECLARATIONS)
 export const ATLAS_BUILT_INS: ReadonlyMap<string, GraphOverlayDeclaration<unknown>> = new Map()
 
 export type AtlasStore = ReturnType<typeof atlasStore>

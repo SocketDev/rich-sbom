@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
-import { canonicalJson } from '../../src/util/canonical-json.js'
+import { canonicalJson, isJsonObject } from '../../src/util/canonical-json.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../../src/overlay/overlay-records.js'
 import { GraphBudgetError, GraphTextError } from '../../src/graph/graph-errors.js'
 import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import {
   MICRO_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAY_DECLARATIONS,
+  checkGraphOverlayRegistry,
   defineGraphOverlayRegistry,
   graphScopedSpec,
 } from '../../src/overlay/overlay-registry.js'
+import { graphTypeDeclaration } from '../../src/overlay/overlay-type-declarations.js'
 import {
   GraphOverlayError,
 } from '../../src/overlay/overlay-forms.js'
@@ -52,8 +55,8 @@ import type {
   MicroSBOMKind,
 } from '../../src/format/document.js'
 import type {
-  MicroSBOMOverlayValues,
   GraphOverlayRegistry,
+  GraphOverlayValues,
   MicroSBOMSubjectKind,
 } from '../../src/overlay/overlay-registry.js'
 import type {
@@ -62,27 +65,21 @@ import type {
 } from '../../src/overlay/overlay.js'
 import type { Adder } from '../helpers/test-utils.js'
 import type { JsonValue } from '../../src/util/canonical-json.js'
-import type { GraphValueType } from '../../src/graph/graph-spec.js'
+
 import type { MicroSBOMNodeInput } from '../../src/store/store.js'
 import type { Random } from '../helpers/test-scenarios.js'
 import { encodedOverlays } from '../helpers/test-encoded.js'
 
 // Overlays a host would register, for these tests only.
 
-type HostValues = MicroSBOMOverlayValues & {
-  'test.dev': true
-  'test.notes': string
-  'test.labels': { type: number; key: string }
-  'test.paths': { path: string }
-  'example.advisory': Advisory
-  'example.affects': Advisory
-  'example.fixedBy': Advisory
-}
-
 type Advisory = { id: string; summary: string }
 
-const HOST: GraphOverlayRegistry<HostValues> = {
-  ...MICRO_SBOM_OVERLAYS,
+function pathOf(value: JsonValue): JsonValue | undefined {
+  return isJsonObject(value) ? value['path'] : undefined
+}
+
+const HOST = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
   'example.advisory': { shared: true, value: { type: 'json' } },
   'example.affects': {
     subject: 'package',
@@ -114,7 +111,9 @@ const HOST: GraphOverlayRegistry<HostValues> = {
     repeatable: true,
     value: { type: 'json' },
   },
-}
+})
+
+type HostValues = GraphOverlayValues<typeof HOST>
 
 type Overlays = MicroSBOMOverlays<string, HostValues>
 
@@ -912,7 +911,7 @@ describe('Writing overlay records', () => {
 describe('Writing a loaded document again', () => {
   const linesWritten = (written: boolean) =>
     defineGraphOverlayRegistry({
-      ...MICRO_SBOM_OVERLAYS,
+      ...MICRO_SBOM_OVERLAY_DECLARATIONS,
       'example.advisory': { shared: true, value: { type: 'json' } },
       'example.affects': {
         subject: 'package',
@@ -1202,7 +1201,7 @@ async function rebinding(
     path =>
       `${labelOfUse(after, path)}: ${target
         .all('test.paths', path)
-        .map(record => record.path)
+        .map(pathOf)
         .join(' | ')}`,
   )
   return { uses, ambiguous }
@@ -1421,7 +1420,7 @@ describe('rebindMicroSBOMOverlays', () => {
       )
       const uses = (await storeSubjects(after, 'use')).map(path => [
         useLabel(after, path),
-        target.all('test.paths', path).map(value => value.path).join(),
+        target.all('test.paths', path).map(pathOf).join(),
       ])
       return { ambiguous, producers, workspaces, uses }
     }
@@ -2287,8 +2286,8 @@ describe('Shared types', () => {
 })
 
 describe('Lists of items', () => {
-  const LINES = defineGraphOverlayRegistry<MicroSBOMOverlayValues & { 'test.lines': readonly string[] }>({
-    ...MICRO_SBOM_OVERLAYS,
+  const LINES = defineGraphOverlayRegistry({
+    ...MICRO_SBOM_OVERLAY_DECLARATIONS,
     'test.lines': {
       subject: 'producerPackage',
       repeatable: false,
@@ -2342,21 +2341,17 @@ describe('Lists of items', () => {
 
 describe('defineGraphOverlayRegistry', () => {
   it('refuses a single-valued overlay whose value is a union, and writes a repeatable one', async () => {
-    const either: GraphValueType = {
+    const either = graphTypeDeclaration({
       type: 'union',
-      alternatives: new Map<string, GraphValueType>([
-        ['count', { type: 'natural' }],
-        ['text', { type: 'string' }],
-      ]),
-    }
-    const single: GraphOverlayRegistry<{ 'example.either': number | string }> = {
-      'example.either': { subject: 'package', repeatable: false, value: either },
-    }
-    expect(() => defineGraphOverlayRegistry(single)).toThrow(
+      alternatives: { text: { type: 'string' }, count: { type: 'natural' } },
+    })
+    expect(() =>
+      defineGraphOverlayRegistry({ 'example.either': { subject: 'package', repeatable: false, value: either } }),
+    ).toThrow(
       'Overlay example.either has a union for its value, which no record of its own holds',
     )
     const repeatable = defineGraphOverlayRegistry({
-      ...MICRO_SBOM_OVERLAYS,
+      ...MICRO_SBOM_OVERLAY_DECLARATIONS,
       'example.either': { subject: 'package', repeatable: true, value: either },
     })
     const { store, guava } = reactor(newStore())
@@ -2382,56 +2377,99 @@ describe('defineGraphOverlayRegistry', () => {
   })
 
   it('refuses an overlay that references no registered shared type', () => {
-    const dangling: GraphOverlayRegistry<{ 'example.affects': Advisory }> = {
-      'example.affects': {
-        subject: 'package',
-        repeatable: true,
-        value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
-      },
-    }
-    expect(() => defineGraphOverlayRegistry(dangling)).toThrow(
+    const affects = {
+      subject: 'package',
+      repeatable: true,
+      value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
+    } as const
+    expect(() => defineGraphOverlayRegistry({ 'example.affects': affects })).toThrow(
       /references example.advisory, which is no shared type/,
     )
+    const dangling: GraphOverlayRegistry<Record<string, unknown>> = { 'example.affects': affects }
     const store = new MicroSBOMStore(identity)
     expect(() => new MicroSBOMOverlays(store, dangling)).toThrow(
       /is no shared type/,
     )
-    expect(defineGraphOverlayRegistry(HOST)).toBe(HOST)
+    expect(() => checkGraphOverlayRegistry(HOST)).not.toThrow()
   })
 
   it('refuses a / in a name', () => {
-    const slashed: GraphOverlayRegistry<{ 'example/flag': true }> = {
-      'example/flag': {
-        subject: 'package',
-        repeatable: false,
-        value: { type: 'true' },
-      },
-    }
-    expect(() => defineGraphOverlayRegistry(slashed)).toThrow('Overlay example/flag has a / in its name')
+    expect(() =>
+      defineGraphOverlayRegistry({ 'example/flag': { subject: 'package', repeatable: false, value: { type: 'true' } } }),
+    ).toThrow('Overlay example/flag has a / in its name')
   })
 
   it('refuses a name that is not I-JSON', () => {
-    const named: GraphOverlayRegistry<{ 'example.\ufdd0': true }> = {
-      'example.\ufdd0': {
-        subject: 'package',
-        repeatable: false,
-        value: { type: 'true' },
-      },
-    }
-    expect(() => defineGraphOverlayRegistry(named)).toThrow(
+    expect(() =>
+      defineGraphOverlayRegistry({ 'example.\ufdd0': { subject: 'package', repeatable: false, value: { type: 'true' } } }),
+    ).toThrow(
       new TypeError('A string that has noncharacter U+FDD0 is not I-JSON'),
     )
   })
 
   it('refuses a shared type its overlay gives another type', () => {
-    const other: GraphOverlayRegistry<{ 'example.advisory': Advisory; 'example.affects': Advisory }> = {
-      'example.advisory': { shared: true, value: { type: 'string' } },
-      'example.affects': {
+    expect(() =>
+      defineGraphOverlayRegistry({
+        'example.advisory': { shared: true, value: { type: 'string' } },
+        'example.affects': {
+          subject: 'package',
+          repeatable: true,
+          value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
+        },
+      }),
+    ).toThrow('Overlay example.affects gives shared type example.advisory another type')
+  })
+
+  it('refuses a value type giving one type name two types', () => {
+    expect(() =>
+      defineGraphOverlayRegistry({
+        'example.span': {
+          subject: 'package',
+          repeatable: false,
+          value: {
+            type: 'object',
+            properties: {
+              from: { type: 'ref', name: 'example.loc', value: { type: 'string' } },
+              to: { type: 'ref', name: 'example.loc', value: { type: 'natural' } },
+            },
+          },
+        },
+      }),
+    ).toThrow('Overlay example.span gives type example.loc two types')
+  })
+
+  it('compiles union alternatives in code-unit order', () => {
+    const registry = defineGraphOverlayRegistry({
+      'example.either': {
         subject: 'package',
         repeatable: true,
-        value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
+        value: { type: 'union', alternatives: { text: { type: 'string' }, '10': { type: 'true' }, '9': { type: 'natural' } } },
       },
-    }
-    expect(() => defineGraphOverlayRegistry(other)).toThrow('Overlay example.affects gives shared type example.advisory another type')
+    })
+    const value = registry['example.either'].value
+    expect(value.type === 'union' && [...value.alternatives.keys()]).toEqual(['10', '9', 'text'])
+  })
+
+  it.each([
+    ['a union of one alternative', { type: 'union', alternatives: { text: { type: 'string' } } }, 'has a union of fewer than two alternatives'],
+    [
+      'a / in an alternative',
+      { type: 'union', alternatives: { 'a/b': { type: 'string' }, c: { type: 'natural' } } },
+      'has a / in alternative a/b',
+    ],
+    [
+      'a # in an alternative',
+      { type: 'union', alternatives: { 'a#b': { type: 'string' }, c: { type: 'natural' } } },
+      'has a # in alternative a#b',
+    ],
+    [
+      'a required member the object does not have',
+      { type: 'object', properties: { a: { type: 'string' } }, required: ['b'] },
+      'requires member b, which its object does not have',
+    ],
+  ] as const)('refuses %s', (_, value, message) => {
+    expect(() =>
+      defineGraphOverlayRegistry({ 'example.x': { subject: 'package', repeatable: true, value } }),
+    ).toThrow(`Overlay example.x ${message}`)
   })
 })

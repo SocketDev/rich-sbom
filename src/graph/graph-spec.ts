@@ -897,10 +897,10 @@ export function graphValueCheck(
         for (const key of Object.keys(value)) {
           const check = checks.get(key)
           const member = value[key]
-          if (!check || (member !== undefined && !check(member))) {
+          if (!check || member === undefined || !check(member)) {
             return false
           }
-          if (member !== undefined && required.has(key)) {
+          if (required.has(key)) {
             present++
           }
         }

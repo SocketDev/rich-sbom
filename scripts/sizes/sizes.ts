@@ -7,24 +7,22 @@ import { brotliCompressSync, constants } from 'node:zlib'
 
 import { isJsonObject } from '@socketsecurity/micrograph/canonical-json'
 import { exportCycloneDX } from '@socketsecurity/micrograph/cyclonedx-export'
-import { CYCLONEDX_OVERLAYS } from '@socketsecurity/micrograph/cyclonedx-overlays'
+import { CYCLONEDX_OVERLAY_DECLARATIONS } from '@socketsecurity/micrograph/cyclonedx-overlays'
 import { addCycloneDX, cycloneDXPurl } from '@socketsecurity/micrograph/cyclonedx-read'
 import { microSBOMMacrograph } from '@socketsecurity/micrograph/macrograph'
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
+import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
 import { exportSPDX } from '@socketsecurity/micrograph/spdx-export'
-import { SPDX_OVERLAYS } from '@socketsecurity/micrograph/spdx-overlays'
+import { SPDX_OVERLAY_DECLARATIONS } from '@socketsecurity/micrograph/spdx-overlays'
 import { addSPDX } from '@socketsecurity/micrograph/spdx-read'
 import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
 
 import type { ExecFileSyncOptions } from 'node:child_process'
 import type { CycloneDXExportOptions } from '@socketsecurity/micrograph/cyclonedx-export'
-import type { CycloneDXOverlayValues } from '@socketsecurity/micrograph/cyclonedx-overlays'
-import type { MicroSBOMOverlayValues } from '@socketsecurity/micrograph/overlay-registry'
+import type { GraphOverlayValues } from '@socketsecurity/micrograph/overlay-registry'
 import type { SPDXExportOptions } from '@socketsecurity/micrograph/spdx-export'
-import type { SPDXOverlayValues } from '@socketsecurity/micrograph/spdx-overlays'
 
-type Values = MicroSBOMOverlayValues & CycloneDXOverlayValues & SPDXOverlayValues
+type Values = GraphOverlayValues<typeof SIZES_REGISTRY>
 export type SizesOverlays = MicroSBOMOverlays<string, Values>
 type Pinned = { readonly url: string; readonly sha256: string }
 export type SizesFormat = 'cyclonedx' | 'spdx'
@@ -82,10 +80,10 @@ const SPDX_TOOLS_JAVA: Pinned = {
   sha256: 'bf99a8b2ffbea238c1451c6b4be568870f18b4aac93d0dbff755f2b0b7ce43f3',
 }
 
-export const SIZES_REGISTRY = defineGraphOverlayRegistry<Values>({
-  ...MICRO_SBOM_OVERLAYS,
-  ...CYCLONEDX_OVERLAYS,
-  ...SPDX_OVERLAYS,
+export const SIZES_REGISTRY = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...CYCLONEDX_OVERLAY_DECLARATIONS,
+  ...SPDX_OVERLAY_DECLARATIONS,
 })
 
 function text(value: unknown): string | undefined {

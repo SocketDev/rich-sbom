@@ -661,6 +661,7 @@ describe('an overlay set', () => {
       ['package'],
     )
     expect(overlayCheck(optional, 'y')({})).toBe(true)
+    expect(overlayCheck(optional, 'y')({ constructor: undefined })).toBe(false)
   })
 
   it('refuses a required member it has no property for', () => {

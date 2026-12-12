@@ -1,29 +1,25 @@
 import { microSBOMListFlags } from '@socketsecurity/micrograph/document'
 import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/micrograph/lockfile'
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
-import { SOCKET_OVERLAYS } from '@socketsecurity/micrograph/socket-overlays'
+import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
+import { SOCKET_OVERLAY_DECLARATIONS } from '@socketsecurity/micrograph/socket-overlays'
 import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
 
 import type { LockfileGroup, LockfileSubject } from '@socketsecurity/micrograph/lockfile'
-import type {
-  GraphOverlayRegistry,
-  MicroSBOMLocation,
-  MicroSBOMOverlayValues,
-} from '@socketsecurity/micrograph/overlay-registry'
-import type { MavenScope, SocketOverlayValues } from '@socketsecurity/micrograph/socket-overlays'
+import type { GraphOverlayValues } from '@socketsecurity/micrograph/overlay-registry'
+import type { MavenScope } from '@socketsecurity/micrograph/socket-overlays'
 
-export type StressValues = MicroSBOMOverlayValues & SocketOverlayValues & { 'example.license': string }
-
-export const STRESS_REGISTRY: GraphOverlayRegistry<StressValues> = defineGraphOverlayRegistry<StressValues>({
-  ...MICRO_SBOM_OVERLAYS,
-  ...SOCKET_OVERLAYS,
+export const STRESS_REGISTRY = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...SOCKET_OVERLAY_DECLARATIONS,
   'example.license': {
     subject: 'producerPackage',
     repeatable: false,
     value: { type: 'string' },
   },
 })
+
+export type StressValues = GraphOverlayValues<typeof STRESS_REGISTRY>
 
 /** What a generated graph's size follows: everything else is drawn from `seed`. */
 export type StressShape = {

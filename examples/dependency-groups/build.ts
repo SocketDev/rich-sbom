@@ -1,22 +1,15 @@
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { MICRO_SBOM_OVERLAYS } from '@socketsecurity/micrograph/overlay-registry'
+import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
 import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
 
-import type {
-  MicroSBOMOverlayValues,
-  GraphOverlayRegistry,
-} from '@socketsecurity/micrograph/overlay-registry'
-
-type Values = MicroSBOMOverlayValues & { 'example.optional': true }
-
-const REGISTRY: GraphOverlayRegistry<Values> = {
-  ...MICRO_SBOM_OVERLAYS,
+const REGISTRY = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
   'example.optional': {
     subject: 'use',
     repeatable: false,
     value: { type: 'true' },
   },
-}
+})
 
 export async function build() {
   const store = new MicroSBOMStore((id: string) => id)

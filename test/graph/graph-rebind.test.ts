@@ -8,7 +8,7 @@ import { GraphRecordError } from '../../src/graph/graph-errors.js'
 import { GraphOverlays } from '../../src/overlay/overlay.js'
 import { GraphTreeMeter } from '../../src/overlay/subject-index.js'
 import { defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
-import { ATLAS_OVERLAY_SPECS } from '../helpers/test-atlas-overlays.generated.js'
+import { ATLAS_OVERLAY_DECLARATIONS } from '../helpers/test-atlas-overlays.generated.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from '../helpers/test-atlas.generated.js'
 import { ATLAS_BUILT_INS } from '../helpers/test-atlas-docs.js'
 
@@ -17,7 +17,7 @@ import type { AtlasOverlayValues } from '../helpers/test-atlas-overlays.generate
 import type { AtlasKind, AtlasNodeInput } from '../helpers/test-atlas.generated.js'
 
 const ATLAS = compileGraphSpec(atlasJson)
-const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
+const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_DECLARATIONS)
 
 function builderOf(spec = ATLAS) {
   const bound: GraphBuilderSpec<AtlasKind, AtlasNodeInput<string>> = {

@@ -6,6 +6,7 @@ import { GRAPH_MAX_VALUE_DEPTH } from '../../src/overlay/overlay-records.js'
 import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import {
   MICRO_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
 import { declaredIn } from '../helpers/test-declarations.js'
@@ -1054,7 +1055,7 @@ describe.concurrent('random documents', { timeout: 120_000 }, () => {
 })
 
 describe('registries', () => {
-  const location = MICRO_SBOM_OVERLAYS.definedAt
+  const location = MICRO_SBOM_OVERLAY_DECLARATIONS.definedAt
 
   it('refuses a reference to a name that is no shared type', () => {
     expect(() =>

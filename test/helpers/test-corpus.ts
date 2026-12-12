@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import { MICRO_SBOM_SUBJECT_KINDS } from '../../src/format/micro-sbom.generated.js'
 import { compileOverlaySet, graphSharedType } from '../../src/graph/graph-spec.js'
-import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
+import { MICRO_SBOM_OVERLAYS, checkGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 import { ATLAS, ATLAS_HOPS, ATLAS_REACH } from './test-atlas-docs.js'
 import { microSBOMSpecAcyclic, microSBOMSpecExtended, microSBOMSpecReadingDirect, microSBOMSpecWithout } from './test-domain.js'
 import { canonicalJson } from '../../src/util/canonical-json.js'
@@ -55,13 +55,14 @@ function overlaySetRegistry(file: string): GraphOverlayRegistry<Record<string, u
   for (const { name, subject, repeatable, value, written } of set.overlays) {
     registry[name] = { subject, repeatable, value, written }
   }
-  return defineGraphOverlayRegistry(registry)
+  checkGraphOverlayRegistry(registry)
+  return registry
 }
 
 export type CorpusRegistryName = 'micro-sbom' | 'test' | 'example' | 'chunks'
 
 export const CORPUS_REGISTRIES: Readonly<Record<CorpusRegistryName, GraphOverlayRegistry<Record<string, unknown>>>> = {
-  'micro-sbom': defineGraphOverlayRegistry(MICRO_SBOM_OVERLAYS),
+  'micro-sbom': MICRO_SBOM_OVERLAYS,
   test: overlaySetRegistry('test'),
   example: overlaySetRegistry('example'),
   chunks: overlaySetRegistry('chunks'),
