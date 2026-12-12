@@ -28,7 +28,7 @@ describe('rush hour', () => {
   it('writes a valid document when no rider detours', async () => {
     const shape = metro(7, 'small')
     const one = riders(7, shape, 1)
-    const problems = await validateGraph(found.spec, JSON.parse(documentOf(shape, { ...one, avoids: [[]], detours: 0 }, new Set())))
+    const problems = await validateGraph(found.spec, documentOf(shape, { ...one, avoids: [[]], detours: 0 }, new Set()))
     expect(problems).toEqual([])
   })
 

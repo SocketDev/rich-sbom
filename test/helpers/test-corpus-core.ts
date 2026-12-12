@@ -1,7 +1,7 @@
-import { graphValueBytes } from '../../src/graph/graph-builder.js'
 import { graphCoreProblems } from '../../src/graph/graph-validate.js'
 import { corpusSpec } from './test-corpus.js'
 import { example } from './test-domain.js'
+import { documentText } from './test-query.js'
 import { laidOut } from './test-record-list.js'
 import { atlasList, changedAtlas } from './test-atlas-docs.js'
 
@@ -21,7 +21,7 @@ type CoreCase = {
 }
 
 export async function valueCoreProblems(spec: GraphSpec, doc: unknown): Promise<GraphProblem[]> {
-  return graphCoreProblems(spec, await graphValueBytes(doc))
+  return graphCoreProblems(spec, documentText(doc))
 }
 
 function atlasCases(): Omit<CoreCase, 'spec' | 'from'>[] {

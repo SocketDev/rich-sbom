@@ -142,11 +142,11 @@ type Plans = { readonly [name in keyof typeof QUERIES]: GraphQueryPlan }
 export type Opened = { readonly dungeon: Dungeon; readonly engine: GraphQueryEngine; readonly plans: Plans; readonly bytes: number }
 
 export async function opened(found: Dungeon): Promise<Opened> {
-  const problems = await validateGraph(SPEC, JSON.parse(found.text))
+  const bytes = new TextEncoder().encode(found.text)
+  const problems = await validateGraph(SPEC, bytes)
   if (problems.length) {
     throw new Error(`The dungeon breaks ${problems.map(problem => `${problem.rule} (${problem.detail})`).join(', ')}`)
   }
-  const bytes = new TextEncoder().encode(found.text)
   const engine = new GraphQueryEngine(SPEC, bytes)
   const plans: Plans = {
     routes: engine.compile(QUERIES.routes),

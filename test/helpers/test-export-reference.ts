@@ -147,7 +147,7 @@ export async function randomDocuments(
   for (let seed = 1; seed <= 10 * count && docs.length < count; seed++) {
     const store = newStore()
     const doc = await store
-      .addDocument(microSBOMOf(vary(randomModules(seed, 1 + (seed % 2)), seed)))
+      .addDocument(JSON.stringify(microSBOMOf(vary(randomModules(seed, 1 + (seed % 2)), seed))))
       .then(async () => nodeListOf(MICRO_SBOM_SPEC, await store.document()))
       .catch(() => undefined)
     if (doc && store.size) {

@@ -56,7 +56,7 @@ export function atlasStore(spec: GraphSpec = ATLAS) {
 /** A builder holding a written atlas document, numbered as it is. */
 export async function loadedAtlas(doc: unknown): Promise<AtlasStore> {
   const store = atlasStore()
-  await store.loadWritten(doc)
+  await store.loadWritten(JSON.stringify(doc))
   return store
 }
 

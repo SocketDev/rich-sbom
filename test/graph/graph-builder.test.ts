@@ -5,14 +5,12 @@ import { MICRO_SBOM_KINDS, MICRO_SBOM_SPEC } from '../../src/format/document.js'
 import { GraphBuilder, graphBuilderSpec } from '../../src/graph/graph-builder.js'
 import { compileGraphSpec } from '../../src/graph/graph-spec.js'
 import { validateGraph } from '../../src/graph/graph-validate.js'
-import { GraphRecordError, GraphTextError } from '../../src/graph/graph-errors.js'
+import { GraphRecordError } from '../../src/graph/graph-errors.js'
 import { engine } from '../../src/engine/engine.js'
 import { microSBOMNodeInputOf } from '../../src/format/micro-sbom.generated.js'
 import { MicroSBOMStore } from '../../src/store/store.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from '../helpers/test-atlas.generated.js'
 import { laidOut } from '../helpers/test-record-list.js'
-import { example } from '../helpers/test-domain.js'
-import { identity, rejection } from '../helpers/test-utils.js'
 
 import type { MicroSBOMKind } from '../../src/format/document.js'
 import type { GraphBuilderInput, GraphBuilderSpec } from '../../src/graph/graph-builder.js'
@@ -53,12 +51,16 @@ async function textOf(store: AtlasBuilder): Promise<string[]> {
 
 type Doc = { [member: string]: unknown }
 
-async function documentOf(store: AtlasBuilder): Promise<Doc> {
+async function writtenOf(store: AtlasBuilder): Promise<string> {
   let text = ''
   for await (const chunk of store.chunks()) {
     text += chunk
   }
-  return JSON.parse(text)
+  return text
+}
+
+async function documentOf(store: AtlasBuilder): Promise<Doc> {
+  return JSON.parse(await writtenOf(store))
 }
 
 // `doc` with a block's record at `at` written again at the block's end.
@@ -101,12 +103,13 @@ describe('a builder over another spec', () => {
   it('writes a document its spec accepts, and reads it back', async () => {
     const store = builder()
     await addMap(store, 't', ['A', 'B', 'C'])
-    const doc = await documentOf(store)
+    const written = await writtenOf(store)
+    const doc: Doc = JSON.parse(written)
     expect(Object.keys(doc)).toEqual(['spec', 'version', 'p', 's', 'r', 'e', 'm'])
     expect(doc['p']).toEqual([{ c: 'A' }, { c: 'B' }, { c: 'C' }])
-    expect(await validateGraph(ATLAS, doc)).toEqual([])
+    expect(await validateGraph(ATLAS, written)).toEqual([])
     const loaded = builder()
-    const numbering = await loaded.loadWritten(doc)
+    const numbering = await loaded.loadWritten(written)
     expect(numbering.table('map')).toHaveLength(1)
     expect(await textOf(loaded)).toEqual(await textOf(store))
   })
@@ -142,12 +145,12 @@ describe('a builder over another spec', () => {
 
   it("refuses by the spec's own rule names", async () => {
     await expect(
-      builder().loadWritten({ spec: 'micro-sbom', version: 1 }),
+      builder().loadWritten(JSON.stringify({ spec: 'micro-sbom', version: 1 })),
     ).rejects.toMatchObject({ rule: 'A0' })
     const store = builder()
     await addMap(store, 't', ['A'])
     const doc = await documentOf(store)
-    await expect(builder().loadWritten(repeated(doc, 'p', 0))).rejects.toThrow(
+    await expect(builder().loadWritten(JSON.stringify(repeated(doc, 'p', 0)))).rejects.toThrow(
       GraphRecordError,
     )
   })
@@ -193,20 +196,19 @@ describe('a builder over another spec', () => {
     await addMap(source, 't', ['A', 'B'])
     const doc = await documentOf(source)
     const store = builder()
-    await expect(store.loadWritten(repeated(doc, 'm', -1))).rejects.toThrow(
+    await expect(store.loadWritten(JSON.stringify(repeated(doc, 'm', -1)))).rejects.toThrow(
       /repeats/,
     )
     expect(store.size).toBe(0)
-    await store.loadWritten(doc)
+    await store.loadWritten(await writtenOf(source))
     expect(await textOf(store)).toEqual(await textOf(source))
   })
 
   it('takes no other write while it loads', async () => {
     const source = builder()
     await addMap(source, 't', ['A'])
-    const doc = await documentOf(source)
     const store = builder()
-    const loading = store.loadWritten(doc)
+    const loading = store.loadWritten(await writtenOf(source))
     await started()
     expect(() => store.add({ of: 'place', code: 'Z' })).toThrow(
       'A store loading a document takes no other writes',
@@ -316,10 +318,10 @@ describe('a builder over another spec', () => {
       (node: AtlasNodeInput<string>) => node,
     )
 
-    await expect(store.loadWritten(doc('b'))).rejects.toMatchObject({
+    await expect(store.loadWritten(JSON.stringify(doc('b')))).rejects.toMatchObject({
       rule: 'A14',
     })
-    await expect(store.loadWritten(doc('c'))).resolves.toBeDefined()
+    await expect(store.loadWritten(JSON.stringify(doc('c')))).resolves.toBeDefined()
   })
 
   it('takes no store of another spec', async () => {
@@ -341,33 +343,6 @@ describe('a builder over another spec', () => {
     await expect(microSBOM.addStore(foreign)).rejects.toThrow(
       'A store of atlas adds to no store of micro-sbom',
     )
-  })
-})
-
-describe('a store read from a value', () => {
-  const doc: Doc = JSON.parse(example('micro-sbom.md'))
-  const cannot = 'Document text: has a value JSON cannot hold'
-
-  it.each([
-    ['undefined in an array', [undefined]],
-    ['a hole in an array', Array<number>(1)],
-    ['undefined as a member', { a: undefined }],
-    ['a function', () => 1],
-    ['a BigInt', 1n],
-    ['NaN', NaN],
-    ['a Date', new Date(0)],
-    ['a Map', new Map([[1, 1]])],
-  ])('refuses %s as no JSON text', async (_, value) => {
-    const read = { ...doc, n: value }
-    for (const reading of [
-      MicroSBOMStore.load(read, identity),
-      new MicroSBOMStore(identity).addDocument(read),
-      validateGraph(MICRO_SBOM_SPEC, read),
-    ]) {
-      const error = await rejection(reading)
-      expect(error).toBeInstanceOf(GraphTextError)
-      expect(error).toHaveProperty('message', cannot)
-    }
   })
 })
 

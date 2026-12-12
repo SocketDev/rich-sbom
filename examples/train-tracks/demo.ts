@@ -70,11 +70,12 @@ export const demo: Demo = {
   everyMs: 6000,
   async tile() {
     let layout = layoutOf(LAYOUT_TEXT)
+    let bytes = new TextEncoder().encode(LAYOUT_TEXT)
     const switches = layout.p.flatMap((piece, at) => (piece.b === undefined ? [] : [at]))
     let flips = 0
     return {
       setup: { pieces: layout.p.map(piece => piece.n), colours: layout.t.map(train => train.c) },
-      bytes: new TextEncoder().encode(LAYOUT_TEXT).length,
+      bytes: bytes.length,
       async tick(ask) {
         let flipped = ''
         for (let tries = 0; tries < switches.length * layout.t.length && !flipped; tries++) {
@@ -82,12 +83,17 @@ export const demo: Demo = {
           const pieceAt = switches[Math.floor(flips / layout.t.length) % switches.length] ?? 0
           flips++
           const next = toggled(layout, trainAt, pieceAt)
-          if (next !== undefined && (await validateGraph(SPEC, next)).length === 0) {
+          if (next === undefined) {
+            continue
+          }
+          const nextBytes = new TextEncoder().encode(JSON.stringify(next))
+          if ((await validateGraph(SPEC, nextBytes)).length === 0) {
             layout = next
+            bytes = nextBytes
             flipped = `${layout.t[trainAt]?.c ?? ''} at ${layout.p[pieceAt]?.n ?? ''}`
           }
         }
-        const engine = new GraphQueryEngine(SPEC, new TextEncoder().encode(JSON.stringify(layout)))
+        const engine = new GraphQueryEngine(SPEC, bytes)
         const result = await ask.run(engine, engine.compile(READING))
         const offset = blockStarts(layout)['t'] ?? 0
         const blocks = result.ok && result.value.sort === 'graph' ? result.value.graphs : []

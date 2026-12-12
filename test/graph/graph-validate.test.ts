@@ -36,7 +36,7 @@ describe('validating a document against a spec of its own', () => {
       rules: { ...atlasJson.rules, member: 'A14' },
     })
     expect(
-      await validateGraph(spec, changedAtlas(11, { type: 'map', regions: [10] })),
+      await validateGraph(spec, JSON.stringify(changedAtlas(11, { type: 'map', regions: [10] }))),
     ).toEqual([
       {
         rule: 'A14',
@@ -85,13 +85,15 @@ describe('later records within a cycle', () => {
       { type: 'map', title: 't', regions: [4, 5] },
     ]
     const spec = withNear([near])
-    const doc = laidOut(spec, list)
+    const doc = JSON.stringify(laidOut(spec, list))
     const forward = atlasJson.references.forward
     expect(await validateGraph(withNear([...forward, near]), doc)).toEqual([])
     expect(await validateGraph(withNear([near, ...forward]), doc)).toEqual([])
-    const oneWay = laidOut(
-      spec,
-      list.map((record, at) => (at === 5 ? { type: 'region', name: 'south', routes: [3] } : record)),
+    const oneWay = JSON.stringify(
+      laidOut(
+        spec,
+        list.map((record, at) => (at === 5 ? { type: 'region', name: 'south', routes: [3] } : record)),
+      ),
     )
     expect(await validateGraph(withNear([near, ...forward]), oneWay)).toEqual([
       { rule: 'A13', block: 'region', at: 0, detail: 'near names the later region 1' },

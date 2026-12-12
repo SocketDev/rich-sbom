@@ -433,15 +433,15 @@ async function engineOf(spec: GraphSpec, found: Metro, people: Riders, closed: R
   let started = performance.now()
   const text = documentOf(found, people, closed)
   const documentMs = since(started)
+  const bytes = new TextEncoder().encode(text)
   started = performance.now()
   if (validate) {
-    const problems = await validateGraph(spec, JSON.parse(text))
+    const problems = await validateGraph(spec, bytes)
     if (problems.length) {
       throw new Error(`The generated metro breaks ${problems.map(problem => problem.rule).join(', ')}`)
     }
   }
   const validateMs = validate ? since(started) : undefined
-  const bytes = new TextEncoder().encode(text)
   started = performance.now()
   const queries = new GraphQueryEngine(spec, bytes)
   const buildMs = since(started)

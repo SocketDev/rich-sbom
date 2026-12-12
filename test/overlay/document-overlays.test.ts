@@ -54,7 +54,7 @@ describe('NativeHeld', () => {
     const store = new MicroSBOMStore(identity)
     const before = store.native.mark()
     const values = new native.NativeHeld(store.native, ...nativeOverlayRegistries(MICRO_SBOM_SPEC, MICRO_SBOM_OVERLAYS, MICRO_SBOM_BUILT_INS))
-    const numbering = await store.loadWritten(JSON.parse(new TextDecoder().decode(DOCUMENT)))
+    const numbering = await store.loadWritten(DOCUMENT)
     return { store, before, values, workspace: lastWorkspace(numbering) }
   }
 
@@ -95,7 +95,7 @@ describe('NativeHeld', () => {
   it('keeps values a roll-back leaves alone, set before and after it', async () => {
     const { store, values, workspace } = await held()
     setIn(values, 'environment', workspace, '{"node":"24"}')
-    const other: unknown = JSON.parse(readCorpus('documents/flagged-example.json'))
+    const other = readCorpus('documents/flagged-example.json')
     const mark = store.native.mark()
     await store.addDocument(other)
     store.native.rollBack(mark)

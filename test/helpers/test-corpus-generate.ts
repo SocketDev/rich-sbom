@@ -136,7 +136,7 @@ type Fields = ReturnType<typeof fieldsAt>
 // The builder's document of `doc`'s graph: canonical, unreachable records left out.
 async function rebuilt(doc: readonly unknown[]): Promise<unknown[]> {
   const store = new MicroSBOMStore(identity)
-  await store.addDocument(microSBOMOf(doc))
+  await store.addDocument(JSON.stringify(microSBOMOf(doc)))
   return nodeListOf(MICRO_SBOM_SPEC, await store.document())
 }
 

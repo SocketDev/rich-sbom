@@ -203,20 +203,6 @@ describe('the format corpus: document text', () => {
     } else {
       expect((await validated).map(problem => problem.rule)).toEqual(texts(field(field(each, 'expected'), 'rules')))
     }
-    const parsed = field(each, 'parsed')
-    if (parsed === null) {
-      return
-    }
-    const answer = parsed ?? field(each, 'expected')
-    const refused = field(answer, 'refused')
-    const loaded = () => MicroSBOMStore.load(JSON.parse(text(each, 'text')), identity)
-    if (typeof refused === 'string') {
-      const error = await rejection(loaded())
-      expect(error).toBeInstanceOf(GraphTextError)
-      expect(error).toHaveProperty('message', refused)
-    } else if (parsed !== undefined && texts(field(answer, 'rules')).length === 0) {
-      await expect(loaded()).resolves.toBeDefined()
-    }
   })
 })
 
@@ -291,10 +277,6 @@ describe('the format corpus: stores', () => {
   const cases = corpusLines('format/store.jsonl').map(storeCaseOf)
   it.each(cases.map(each => [each.name, each] as const))('%s', async (_, { spec, stores, expected }) => {
     expect(await storeAnswer(spec, stores)).toEqual(expected)
-    // A refusal of the text may be one its parsed value cannot show.
-    if (field(field(expected, 'refused'), 'kind') !== 'text') {
-      expect(await storeAnswer(spec, stores, text => JSON.parse(text))).toEqual(expected)
-    }
   })
 })
 

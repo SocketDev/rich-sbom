@@ -96,9 +96,9 @@ export class MicroSBOMStore<P> extends GraphBuilder<
     super(MICRO_SBOM_BUILDER, node => microSBOMNodeWithHost(node, id => idOf(id)))
   }
 
-  /** Takes documents in §6's order. The numbering is `doc`'s own (§3). */
+  /** Takes a document's JSON text. The numbering is `doc`'s own (§3). The bytes must not change until it settles. */
   static async load<P>(
-    doc: unknown,
+    doc: Uint8Array | string,
     idOf: (id: P) => string,
   ): Promise<{ store: MicroSBOMStore<P>; numbering: MicroSBOMNumbering }> {
     const store = new MicroSBOMStore(idOf)

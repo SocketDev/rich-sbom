@@ -1,6 +1,6 @@
 import { engine } from '../engine/engine.js'
 import { engineCall } from './graph-errors.js'
-import { graphUnknownParts, graphValueBytes } from './graph-builder.js'
+import { graphTextBytes, graphUnknownParts } from './graph-builder.js'
 
 import type { GraphUnknownPart } from './graph-builder.js'
 import type { GraphSpec } from './graph-spec.js'
@@ -63,14 +63,17 @@ export async function graphExtensionProblems(
   }
 }
 
-/** A spec's own rules and extensions, for a spec with no overlays, with what it read around. */
-export async function graphValidation(spec: GraphSpec, doc: unknown): Promise<GraphValidation> {
-  const bytes = await graphValueBytes(doc)
+/**
+ * A spec's own rules and extensions, for a spec with no overlays, with what it read around. The
+ * bytes must not change until it settles.
+ */
+export async function graphValidation(spec: GraphSpec, doc: Uint8Array | string): Promise<GraphValidation> {
+  const bytes = graphTextBytes(doc)
   const problems = await graphCoreProblems(spec, bytes)
   return problems.length ? { problems, unknown: [], unchecked: [] } : graphExtensionProblems(spec, bytes)
 }
 
 /** As `graphValidation`, its breaks alone. */
-export async function validateGraph(spec: GraphSpec, doc: unknown): Promise<GraphProblem[]> {
+export async function validateGraph(spec: GraphSpec, doc: Uint8Array | string): Promise<GraphProblem[]> {
   return (await graphValidation(spec, doc)).problems
 }

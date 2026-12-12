@@ -983,8 +983,6 @@ type TextCase = {
   readonly from?: CorpusFrom
   readonly text: string
   readonly expected: TextAnswer
-  // Null for text that is no JSON, which parses to no value.
-  readonly parsed?: TextAnswer | null
 }
 
 // RS §10's text with members after its version, and the first package's id, as written here.
@@ -1061,13 +1059,11 @@ async function textCases(): Promise<TextCase[]> {
       name: 'duplicate-name',
       text: text(`,${version}`),
       expected: refused('duplicate member "version"'),
-      parsed: accepted,
     },
     {
       name: 'duplicate-name/escaped',
       text: text(`,"\\u0076ersion":${MICRO_SBOM_SPEC.version}`),
       expected: refused('duplicate member "version"'),
-      parsed: accepted,
     },
     await noJson('no-json/empty', ''),
     await noJson('no-json/truncated', doc.slice(0, -1)),
@@ -1083,7 +1079,7 @@ async function noJson(name: string, text: string): Promise<TextCase> {
   if (!(error instanceof GraphTextError) || !error.message.startsWith('Document text: is no JSON: ')) {
     throw new Error(`The text case ${name} is refused otherwise than as no JSON`)
   }
-  return { name, from: 'snapshot', text, expected: { refused: error.message }, parsed: null }
+  return { name, from: 'snapshot', text, expected: { refused: error.message } }
 }
 
 type RoundTrip = {

@@ -249,14 +249,10 @@ export function graphTextBytes(document: Uint8Array | string): Uint8Array {
   if (typeof document !== 'string') {
     return document
   }
-  if (/\p{Cs}/u.test(document)) {
+  if (!document.isWellFormed()) {
     throw new GraphTextError('Document text: has a lone surrogate')
   }
   return new TextEncoder().encode(document)
-}
-
-function graphDocumentBytes(doc: unknown): Promise<Uint8Array> {
-  return doc instanceof Uint8Array ? Promise.resolve(doc) : graphValueBytes(doc)
 }
 
 const ABSENT = -1
@@ -615,15 +611,15 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   }
 
   /**
-   * Into an empty store, takes a document, or its JSON text as bytes. The
-   * numbering is the document's own (§3).
+   * Into an empty store, takes a document's JSON text. The numbering is the
+   * document's own (§3). The bytes must not change until it settles.
    */
-  loadWritten(doc: unknown): Promise<GraphBuilderNumbering<Kind>> {
+  loadWritten(doc: Uint8Array | string): Promise<GraphBuilderNumbering<Kind>> {
     return this.exclusively('loading a document', async () => {
       if (this.size) {
         throw new Error('Only an empty store loads a written document')
       }
-      const native = await this.engine(this.native.load(await graphDocumentBytes(doc)))
+      const native = await this.engine(this.native.load(graphTextBytes(doc)))
       this.held = this.native.size
       const numbering = new GraphBuilderNumbering(this.bound, native, this.held)
       this.numbered = Promise.resolve(numbering)
@@ -633,12 +629,13 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   }
 
   /**
-   * Unlike `load`, takes each block's records in any order. Refuses a
+   * Unlike `loadWritten`, takes each block's records in any order. Refuses a
    * document holding node blocks or members its spec does not know (E8),
-   * unless `dropUnknown`; gives what it dropped.
+   * unless `dropUnknown`; gives what it dropped. The bytes must not change
+   * until it settles.
    */
-  async addDocument(doc: unknown, { dropUnknown = false }: GraphRewriteOptions = {}): Promise<GraphUnknownPart[]> {
-    const bytes = await graphDocumentBytes(doc)
+  async addDocument(doc: Uint8Array | string, { dropUnknown = false }: GraphRewriteOptions = {}): Promise<GraphUnknownPart[]> {
+    const bytes = graphTextBytes(doc)
     const dropped = graphUnknownParts(
       await this.exclusively('committing a batch', () => this.engine(this.native.addDocument(bytes, dropUnknown))),
     )
