@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>μgraph gauges</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <span class="brand"><span class="mark">μ</span><span>Gauges</span></span>
+    <span class="status" id="status">starting</span>
+  </div>
+</header>
+<main>
+  <div class="stage">
+    <section class="panel">
+      <canvas id="dials" role="img" aria-label="Three gauges: the run's steps, time and memory held against its limits"></canvas>
+      <p class="hint">Each run has three limits: a step budget, a time limit and a memory limit. A run past any of them is refused, never cut short, and the gauge it hit turns red. <code>shortest k</code> checks its listing's steps before listing, so it can be refused below the budget.</p>
+      <table class="runs">
+        <thead><tr><th>run</th><th>answer</th><th>steps</th><th>ms</th><th>held</th></tr></thead>
+        <tbody id="runs"></tbody>
+      </table>
+    </section>
+    <aside class="panel">
+      <h3>Presets</h3>
+      <div class="presets" id="presets"></div>
+      <h3>Your own</h3>
+      <label class="field">query <select id="query"></select><span></span></label>
+      <label class="field">rows <select id="rows"></select><span></span></label>
+      <label class="field">steps <input id="budget" type="range" min="3" max="9" step="0.25" value="7"><output id="budget-out"></output></label>
+      <label class="field">time <input id="time" type="range" min="0" max="3" step="0.25" value="1.3"><output id="time-out"></output></label>
+      <label class="field">memory <input id="memory" type="range" min="16" max="30" step="0.5" value="25"><output id="memory-out"></output></label>
+      <div class="acts"><button class="btn" id="run">Run</button></div>
+    </aside>
+  </div>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

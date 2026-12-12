@@ -23,7 +23,7 @@ export type Bend = -1 | 1
 export type Peg = readonly [row: number, at: number]
 export type Bent = readonly (readonly [row: number, at: number, bend: Bend])[]
 
-const BALLS: GraphQueryNode = {
+export const BALLS: GraphQueryNode = {
   op: 'paths',
   walk: 'strike',
   sources: { op: 'nodes', kind: 'bolt' },
