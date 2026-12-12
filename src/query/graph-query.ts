@@ -742,6 +742,7 @@ export class GraphQueryPlan {
     readonly node: GraphQueryNode,
     readonly sort: GraphQuerySort,
     readonly params: readonly string[],
+    readonly overlays: readonly string[],
   ) {}
 }
 
@@ -762,71 +763,12 @@ async function rethrowing<T>(call: Promise<T>): Promise<T> {
   }
 }
 
-function overlaysIn(node: GraphQueryNode, found: Set<string>): Set<string> {
-  if (node.op === 'where') {
-    found.add(node.overlay)
+function rethrowingNow<T>(call: () => T): T {
+  try {
+    return call()
+  } catch (error) {
+    throw rethrown(error)
   }
-  if (node.op === 'explain') {
-    for (const overlay of node.overlays) {
-      found.add(overlay)
-    }
-  }
-  for (const child of childrenOf(node)) {
-    overlaysIn(child, found)
-  }
-  return found
-}
-
-function childrenOf(node: GraphQueryNode): readonly GraphQueryNode[] {
-  switch (node.op) {
-    case 'nodes':
-    case 'subjects':
-    case 'ref':
-      return []
-    case 'follow':
-    case 'listers':
-    case 'under':
-    case 'up':
-    case 'ends':
-    case 'where':
-    case 'occurrences':
-    case 'direct':
-    case 'reaching':
-    case 'steps':
-    case 'reverseSteps':
-    case 'rewrites':
-    case 'count':
-    case 'shortest':
-    case 'all':
-    case 'reaches':
-    case 'graph':
-    case 'sources':
-      return [node.input]
-    case 'at':
-      return [node.input, node.nodes]
-    case 'set':
-      return [node.left, node.right]
-    case 'let':
-      return [node.value, node.body]
-    case 'paths':
-      return [node.sources, node.targets]
-    case 'introducedBy':
-    case 'dependents':
-    case 'dependencies':
-      return [node.packages]
-    case 'why':
-    case 'dropped':
-    case 'explain':
-      return node.sources ? [node.packages, node.sources] : [node.packages]
-    case 'variants':
-      return node.workspaces ? [node.workspaces] : []
-    default:
-      return unknownOp(node)
-  }
-}
-
-function unknownOp(node: never): never {
-  throw new Error(`No query op ${JSON.stringify(node)}`)
 }
 
 // JSON.parse reads every number as a double, so the native build writes a bigint as `{ $bigint }`.
@@ -855,32 +797,6 @@ function written(value: unknown): string {
 
 function isWhere(holder: unknown): holder is { readonly op: 'where'; readonly equals?: unknown } {
   return typeof holder === 'object' && holder !== null && 'op' in holder && holder.op === 'where'
-}
-
-function sortOf(sort: string): GraphQuerySort {
-  switch (sort) {
-    case 'nodes':
-    case 'rewrites':
-    case 'count':
-    case 'shortest':
-    case 'all':
-    case 'reaches':
-    case 'graph':
-    case 'why':
-    case 'dropped':
-    case 'variants':
-    case 'explain':
-      return sort
-  }
-  const at = sort.indexOf(':')
-  const kind = sort.slice(at + 1)
-  switch (sort.slice(0, at)) {
-    case 'subjects':
-      return `subjects:${kind}`
-    case 'occurrences':
-      return `occurrences:${kind}`
-  }
-  throw new Error(`The native build answers sort ${sort}`)
 }
 
 /** A store a query engine reads, such as a `GraphBuilder`. */
@@ -968,20 +884,13 @@ export class GraphQueryEngine {
   compile(node: GraphQueryNode | QueryExpr<GraphQuerySort>, limits?: GraphQueryLimits): GraphQueryPlan {
     const at = 'node' in node ? node.node : node
     const text = written(at)
-    this.learnKinds(overlaysIn(at, new Set()))
-    const { sort, params } = this.nativeCompile(text, limits)
+    const overlays = rethrowingNow(() => this.engine.overlaysIn(text))
+    this.learnKinds(overlays)
+    const { sort, params } = rethrowingNow(() => this.engine.compile(text, limits ? written(limits) : null))
     if ('node' in node && node.sort !== sort) {
       throw new GraphQueryError('sort', `The query is typed ${node.sort} but answers ${sort}`)
     }
-    return new GraphQueryPlan(at, sortOf(sort), params)
-  }
-
-  private nativeCompile(text: string, limits: GraphQueryLimits | undefined): { sort: string; params: string[] } {
-    try {
-      return this.engine.compile(text, limits ? written(limits) : null)
-    } catch (error) {
-      throw rethrown(error)
-    }
+    return new GraphQueryPlan(at, sort, params, overlays)
   }
 
   // One call at a time, each timed from when it was asked.
@@ -1019,7 +928,7 @@ export class GraphQueryEngine {
   }
 
   private async started(plan: GraphQueryPlan, options: GraphRunOptions, waitedMs: () => number): Promise<NativeCursor> {
-    await this.sendOverlays(plan.node)
+    await this.sendOverlays(plan.overlays)
     const sent = {
       params: options.params ?? {},
       budget: options.budget ?? GRAPH_QUERY_BUDGET,
@@ -1079,12 +988,12 @@ export class GraphQueryEngine {
   }
 
   // Sends the values of each overlay a run may read, once per revision.
-  private async sendOverlays(node: GraphQueryNode): Promise<void> {
+  private async sendOverlays(read: readonly string[]): Promise<void> {
     const { overlays, unresolvedOverlays = [] } = this.host
     if (!overlays) {
       return
     }
-    const names = overlaysIn(node, new Set(unresolvedOverlays))
+    const names = new Set([...unresolvedOverlays, ...read])
     this.learnKinds(names)
     const { revision } = overlays
     for (const name of names) {

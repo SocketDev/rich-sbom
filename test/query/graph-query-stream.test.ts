@@ -144,7 +144,10 @@ function counted(largestBytes?: number): {
     overlayValuesOf(name: string, values: NativeOverlayValues): void {
       this.#engine.overlayValuesOf(name, values)
     }
-    compile(node: string, limits: string | null): { readonly sort: string; readonly params: string[] } {
+    overlaysIn(node: string): string[] {
+      return this.#engine.overlaysIn(node)
+    }
+    compile(node: string, limits: string | null): { readonly sort: GraphQuerySort; readonly params: string[] } {
       return this.#engine.compile(node, limits)
     }
     defaultMemoryLimit(): number {

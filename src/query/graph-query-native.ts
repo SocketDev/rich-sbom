@@ -1,4 +1,4 @@
-import type { GraphOccurrences, GraphQueryEnd, GraphQueryValue } from './graph-query.js'
+import type { GraphOccurrences, GraphQueryEnd, GraphQuerySort, GraphQueryValue } from './graph-query.js'
 
 export const GRAPH_QUERY_NATIVE_VERSION = '0.0.1'
 
@@ -27,7 +27,8 @@ export type NativeEngine = {
   overlayRevision(revision: number): void
   overlayValues(name: string, starts: Uint32Array, paths: Int32Array, texts: string[]): void
   overlayValuesOf(name: string, values: NativeOverlayValues): void
-  compile(node: string, limits: string | null): { readonly sort: string; readonly params: string[] }
+  overlaysIn(node: string): string[]
+  compile(node: string, limits: string | null): { readonly sort: GraphQuerySort; readonly params: string[] }
   start(node: string, params: string[], options: string): Promise<NativeCursor>
   defaultMemoryLimit(): number
 }

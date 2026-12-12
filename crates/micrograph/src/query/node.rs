@@ -250,6 +250,72 @@ impl Node {
         }
     }
 
+    /// The overlays the query reads, each once, outermost first.
+    pub fn overlays(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        self.overlays_into(&mut found, &mut HashSet::default());
+        found
+    }
+
+    fn overlays_into<'a>(&'a self, found: &mut Vec<String>, seen: &mut HashSet<&'a str>) {
+        let named: &[String] = match self {
+            Node::Where { overlay, .. } => std::slice::from_ref(overlay),
+            Node::Explain { overlays, .. } => overlays,
+            _ => &[],
+        };
+        for name in named {
+            if seen.insert(name) {
+                found.push(name.clone());
+            }
+        }
+        for child in self.children().into_iter().flatten() {
+            child.overlays_into(found, seen);
+        }
+    }
+
+    fn children(&self) -> [Option<&Node>; 2] {
+        match self {
+            Node::Nodes { .. } | Node::Subjects { .. } | Node::Ref { .. } => [None, None],
+            Node::Follow { input, .. }
+            | Node::Listers { input, .. }
+            | Node::Under { input, .. }
+            | Node::Up { input, .. }
+            | Node::Ends { input }
+            | Node::Where { input, .. }
+            | Node::Occurrences { input, .. }
+            | Node::Direct { input }
+            | Node::Reaching { input }
+            | Node::Steps { input, .. }
+            | Node::ReverseSteps { input, .. }
+            | Node::Rewrites { input, .. }
+            | Node::Shortest { input, .. }
+            | Node::Count { input }
+            | Node::All { input }
+            | Node::Reaches { input }
+            | Node::Graph { input }
+            | Node::Sources { input } => [Some(input), None],
+            Node::At { input, nodes } => [Some(input), Some(nodes)],
+            Node::Set { left, right, .. } => [Some(left), Some(right)],
+            Node::Let { value, body, .. } => [Some(value), Some(body)],
+            Node::Paths {
+                sources, targets, ..
+            } => [Some(sources), Some(targets)],
+            Node::IntroducedBy { packages, .. }
+            | Node::Dependents { packages, .. }
+            | Node::Dependencies { packages, .. } => [Some(packages), None],
+            Node::Why {
+                packages, sources, ..
+            }
+            | Node::Dropped {
+                packages, sources, ..
+            }
+            | Node::Explain {
+                packages, sources, ..
+            } => [Some(packages), sources.as_deref()],
+            Node::Variants { workspaces } => [workspaces.as_deref(), None],
+        }
+    }
+
     pub fn parse(json: &str) -> Done<Node> {
         serde_json::from_str(json)
             .map_err(|problem| Fail::Error(format!("The engine cannot read the query: {problem}")))
@@ -938,5 +1004,34 @@ mod tests {
         assert!(Node::parse(&format!(r#"{{"op":"follow","input":{stop},"slot":"at"}}"#)).is_ok());
         let kinded = format!(r#"{{"op":"follow","input":{stop},"slot":"at","kind":"place"}}"#);
         assert!(Node::parse(&kinded).is_err());
+    }
+
+    #[test]
+    fn names_each_overlay_once_outermost_first() {
+        let stop = r#"{"op":"nodes","kind":"stop"}"#;
+        let tested = |input: &str, overlay: &str| {
+            format!(
+                r#"{{"op":"where","input":{input},"overlay":"{overlay}","test":"exists","negate":false}}"#
+            )
+        };
+        let packages = tested(&tested(stop, "b"), "a");
+        let sources = tested(stop, "c");
+        let explained = format!(
+            r#"{{"op":"explain","packages":{packages},"overlays":["d","a"],"sources":{sources}}}"#
+        );
+        let node = format!(
+            r#"{{"op":"set","operation":"union","left":{explained},"right":{}}}"#,
+            tested(stop, "b")
+        );
+        let overlays = Node::parse(&node).map(|node| node.overlays());
+        assert_eq!(
+            overlays.ok(),
+            Some(
+                vec!["d", "a", "b", "c"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            )
+        );
     }
 }

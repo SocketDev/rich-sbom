@@ -370,6 +370,11 @@ impl NativeEngine {
         Ok(())
     }
 
+    #[napi]
+    pub fn overlays_in(&self, node: String) -> napi::Result<Vec<String>> {
+        Ok(Node::parse(&node).map_err(thrown)?.overlays())
+    }
+
     #[napi(catch_unwind)]
     pub fn compile(&self, node: String, limits: Option<String>) -> napi::Result<NativeCompiled> {
         let node = Node::parse(&node).map_err(thrown)?;
