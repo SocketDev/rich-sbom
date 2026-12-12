@@ -32,3 +32,4 @@ Each directory in the table shows one idea of MicroSBOM:
 - [gauges](gauges): steps, time and memory gauges for engine runs against their limits, refusals included. `pnpm run build:native && pnpm run build && node examples/gauges/server.ts`
 - [dungeon](dungeon): heroes whose keys are replacements, and what each loses when a room caves in (`dropped`), on a spec with a domain binding. `pnpm run build:native && pnpm run build && node examples/dungeon/server.ts`
 - [strata](strata): weekly snapshots composed into one document, the same bytes in any order. `pnpm run build:native && pnpm run build && node examples/strata/server.ts`
+- [galaxy](galaxy): a spinning galaxy of up to millions of systems; reach streams in, and each faction flies its own routes. `pnpm run build:native && pnpm run build && node examples/galaxy/server.ts`

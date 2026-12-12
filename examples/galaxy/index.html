@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>μgraph galaxy</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <span class="brand"><span class="mark">μ</span><span>Galaxy</span></span>
+    <span class="live" id="live"><span class="pulse"></span><span id="status">starting</span></span>
+    <label class="size">Systems <select id="size" aria-label="Galaxy size"></select></label>
+  </div>
+</header>
+<main>
+  <div class="stage">
+    <section class="panel sky">
+      <canvas id="galaxy" aria-hidden="true"></canvas>
+      <canvas id="overlay" role="img" aria-label="A spinning spiral galaxy of star systems; clicking one lights every system its hyperspace currents reach as the engine streams the answer"></canvas>
+      <div class="badge" id="badge" hidden></div>
+      <p class="hint">Hyperspace currents flow outward, ring to ring. Click a star: every system its currents reach lights up as the engine's answer streams in. Click a cyan port, then any star further out, to fly there: each faction based at the port gets its own routes, because its blockades divert its lanes. Click the port again to leave.</p>
+    </section>
+    <aside class="panel side">
+      <h3>Reach</h3>
+      <div class="seg" id="direction" role="group" aria-label="Direction">
+        <button data-value="down" aria-pressed="true">Downstream</button>
+        <button data-value="up" aria-pressed="false">Upstream</button>
+      </div>
+      <dl class="facts" id="reach"></dl>
+      <canvas id="chart" class="chart" role="img" aria-label="Server memory and lit systems over the last query"></canvas>
+      <p class="legend"><span class="key lit"></span>systems lit <span class="key rss"></span>server RSS <span class="key held"></span>engine held</p>
+      <h3>Flight <span id="flightAt">click a port</span></h3>
+      <div id="flight"></div>
+      <h3>Limits</h3>
+      <label class="field">Memory limit
+        <select id="memory">
+          <option value="default" selected>engine default</option>
+          <option value="33554432">32 MiB</option>
+          <option value="1073741824">1 GiB</option>
+        </select>
+      </label>
+      <label class="field">Step budget
+        <select id="budget">
+          <option value="default" selected>default</option>
+          <option value="1000000000">10⁹</option>
+        </select>
+      </label>
+    </aside>
+  </div>
+  <div class="cols">
+    <section class="panel">
+      <h3>Galaxy <span id="docname"></span></h3>
+      <dl class="facts" id="opening"></dl>
+    </section>
+    <section class="panel">
+      <h3>Recent <span>first chunk, total, held, RSS</span></h3>
+      <table class="runs" id="recent"></table>
+    </section>
+  </div>
+  <section class="panel">
+    <h3>The queries <span>compiled once per galaxy; each click passes system names as params</span></h3>
+    <pre class="code" id="query"></pre>
+  </section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
