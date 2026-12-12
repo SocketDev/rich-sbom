@@ -164,6 +164,13 @@ describe('NativeLoaded', () => {
     const held = heldOn(store)
     const none = await store.native.numbering(0)
     await expect(loaded.overlayValues(at, none, held, null)).rejects.toThrow('The numbering misses nodes the overlays were read for')
+    const key = loaded.overlays()[at]?.key
+    const overlay = key === undefined ? null : held.overlay(key)
+    if (overlay === null) {
+      throw new Error('spec-example has a held overlay with values')
+    }
+    held.holdLoaded(loaded, at, overlay)
+    await expect(loaded.overlayValues(at, none, held, overlay)).rejects.toThrow('The numbering misses nodes the overlays were read for')
     const loadedSize = store.size
     const mark = store.native.mark()
     store.add({ kind: 'package', id: 'added@1' })
