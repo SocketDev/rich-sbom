@@ -43,6 +43,7 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
 - **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}, uses?, unreached?, workspace?, reads?}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`; `uses` is a subject kind whose last level is `walk`; `unreached` is a further walk over `kind` whose readings `dependents` and `dependencies` also search; `reads` is a subject kind ending in `kind` that `variants` groups by its `workspace` subjects.
   - Refused (`spec`) unless `walk` and the kinds exist, `kind` is the walk's `N`, some form of `kind` holds a node of `package` in `slot`, `uses`, if given, ends in `walk`, `unreached`, if given, is a walk over `kind`, and `reads`, if given, ends in `kind` and, with `workspace`, lifts to it by end lifts.
   - `why`'s and `explain`'s sources default to every node of the walk's `into`, or of `from` when it does not cross.
+  - A node of `kind` reached on the walk counts its package as reached. A node the walk reaches without entering the package, such as a gate it may not pass, leaves `slot` unset.
 - **Unresolved nodes** of `W` (§7): nodes of `N` and `from` with `W`'s `unresolved` or `incomplete` flag, and nodes of `N` a host marks.
   - Refused (`spec`) where `unresolved` or `incomplete` is a flag of neither `N` nor `from`.
 

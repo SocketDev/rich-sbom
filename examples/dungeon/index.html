@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>μgraph dungeon keys</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <span class="brand"><span class="mark">μ</span><span>Dungeon keys</span></span>
+    <span class="status" id="status">starting</span>
+  </div>
+</header>
+<main>
+  <section class="readout" id="readout" aria-label="Live readout"></section>
+  <div class="stage">
+    <section class="panel">
+      <canvas id="map" role="img" aria-label="A dungeon map: rooms in levels joined by corridors, doors in their key's colour, the chosen hero's route and the rooms they reach"></canvas>
+      <p class="hint">Corridors lead down, level by level, to the treasure. A door is a room with two spots: locked, leading nowhere, and open; a hero's keys are replacements from each locked spot of their colour to its open one. Click a room to cave it in: the engine's <code>dropped</code> marks every room the hero could reach only through it.</p>
+    </section>
+    <aside class="panel">
+      <h3>Hero</h3>
+      <div class="heroes" id="heroes"></div>
+      <div class="keys" id="keys"></div>
+      <h3>Caved in</h3>
+      <p class="said" id="said">Click a room.</p>
+    </aside>
+  </div>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
