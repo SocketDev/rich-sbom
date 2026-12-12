@@ -1,0 +1,87 @@
+{
+  "name": "galaxy",
+  "version": 1,
+  "inputTypeMember": "of",
+  "rules": {
+    "header": "G0",
+    "version": "G1",
+    "record": "G2",
+    "member": "G3",
+    "target": "G3",
+    "form": "G4",
+    "emptyList": "G5",
+    "lists": "G6",
+    "blocks": "G7",
+    "shared": "G8",
+    "reachable": "G9",
+    "unknown": "G13"
+  },
+  "kinds": [
+    {
+      "name": "system",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [{ "role": "lanes", "arity": "set", "target": "system" }],
+      "keys": { "name": "n", "lanes": "l" }
+    },
+    {
+      "name": "rule",
+      "identity": [],
+      "slots": [
+        { "role": "from", "arity": "one", "target": "system" },
+        { "role": "to", "arity": "one", "target": "system" }
+      ],
+      "keys": { "from": "f", "to": "t" }
+    },
+    {
+      "name": "fleet",
+      "identity": [{ "name": "faction", "type": "string" }],
+      "slots": [
+        { "role": "port", "arity": "one", "target": "system" },
+        { "role": "rules", "arity": "set", "target": "rule" }
+      ],
+      "keys": { "faction": "f", "port": "p", "rules": "r" }
+    },
+    {
+      "name": "galaxy",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [
+        { "role": "systems", "arity": "set", "target": "system", "required": true },
+        { "role": "fleets", "arity": "set", "target": "fleet" }
+      ],
+      "keys": { "name": "n", "systems": "s", "fleets": "f" }
+    }
+  ],
+  "blocks": [
+    { "kind": "system", "key": "s" },
+    { "kind": "rule", "key": "r" },
+    { "kind": "fleet", "key": "f" },
+    { "kind": "galaxy", "key": "g" }
+  ],
+  "declarations": {
+    "name": "declaration",
+    "key": "e",
+    "keys": { "name": "n", "subject": "s", "repeatable": "r", "shared": "h", "value": "v", "uses": "u" }
+  },
+  "chunks": {
+    "name": "chunk",
+    "key": "c",
+    "keys": { "name": "n", "declaration": "d", "value": "v" }
+  },
+  "overlays": {
+    "name": "overlay",
+    "key": "o",
+    "keys": { "name": "n", "scope": "s", "subjects": "u", "values": "v", "column": "c", "lengths": "l", "at": "a", "entries": "e", "declaration": "d" }
+  },
+  "roots": "galaxy",
+  "nodeRules": [
+    { "rule": "G10", "check": "functionalPairs", "kind": "fleet", "slot": "rules", "from": "from", "to": "to", "detail": "two rules of the fleet share a from, or a to is a from" }
+  ],
+  "cycles": { "rule": "G11", "through": [] },
+  "references": { "rule": "G12", "forward": [] },
+  "walks": {
+    "flight": { "from": "fleet", "roots": "port", "step": "lanes", "rewrite": { "slot": "rules", "from": "from", "to": "to" } }
+  },
+  "subjects": {},
+  "lifts": [],
+  "extensions": []
+}
