@@ -3,8 +3,8 @@ use std::sync::Arc;
 use crate::overlay::declarations::{DeclarationMembers, ReadDeclarations, read_declarations};
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{
-    Type, TypeError, ValueType, fail, named_types, object, refuse_slash, same_type, shared_types,
-    text, texts, unions_in_order, value_type,
+    Type, TypeError, ValueType, fail, named_types, object, refuse_members, refuse_slash, same_type,
+    shared_types, text, texts, unions_in_order, value_type,
 };
 use crate::spec::DECLARATION_MEMBERS;
 use crate::util::js::compare_code_units;
@@ -196,11 +196,29 @@ pub fn overlay_set(
     json: &Json,
     subjects: &[String],
 ) -> Result<Vec<(String, Declaration)>, TypeError> {
-    object(json, "overlay set")?;
-    let typed: Vec<(String, Json)> = match json.get("types") {
+    refuse_members(
+        object(json, "overlay set")?,
+        &["types", "shared", "overlays"],
+        "overlay set",
+    )?;
+    let mut typed: Vec<(String, Json)> = match json.get("types") {
         None => Vec::new(),
         Some(types) => object(types, "types")?.to_vec(),
     };
+    for (name, value) in &mut typed {
+        let place = format!("type {name}");
+        let members = object(value, &place)?;
+        if let Some((_, description)) = members.iter().find(|(member, _)| member == "description") {
+            text(Some(description), &format!("{place}.description"))?;
+        }
+        *value = Json::Object(
+            members
+                .iter()
+                .filter(|(member, _)| member != "description")
+                .cloned()
+                .collect(),
+        );
+    }
     let shared = match json.get("shared") {
         None => Vec::new(),
         Some(shared) => texts(Some(shared), "shared")?,
@@ -218,12 +236,6 @@ pub fn overlay_set(
     let mut compiled: Vec<(String, Type)> = Vec::new();
     for (name, value) in &typed {
         let place = format!("type {name}");
-        if let Some(description) = object(value, &place)?
-            .iter()
-            .find(|(member, _)| member == "description")
-        {
-            text(Some(&description.1), &format!("{place}.description"))?;
-        }
         compiled.push((
             name.clone(),
             value_type(
@@ -239,9 +251,14 @@ pub fn overlay_set(
     };
     let mut found: Vec<(String, Declaration)> = Vec::new();
     for entry in overlays {
-        object(entry, "overlay")?;
+        let members = object(entry, "overlay")?;
         let name = text(entry.get("name"), "overlay.name")?.to_string();
         let place = format!("overlay {name}");
+        refuse_members(
+            members,
+            &["name", "subject", "repeatable", "value", "written"],
+            &place,
+        )?;
         if found.iter().any(|(known, _)| *known == name) {
             return fail(&place, "is named twice");
         }
@@ -421,6 +438,38 @@ mod tests {
             ),
         ] {
             let found = declared(records, unwritten).expect_err("refused");
+            assert!(found.contains(refusal), "{found}");
+        }
+    }
+
+    #[test]
+    fn refuses_an_overlay_set_member_it_does_not_know() {
+        let subjects = ["package".to_string()];
+        let overlay = r#"{"name":"x","subject":"package","value":{"ref":"T"}}"#;
+        let compiled = |set: String| Registry::compile(&[&set], &subjects).map_err(|error| error.0);
+        compiled(format!(
+            r#"{{"types":{{"T":{{"type":"string","description":"a text"}}}},"overlays":[{overlay}]}}"#
+        ))
+        .expect("a registry");
+        for (set, refusal) in [
+            (
+                format!(r#"{{"overlays":[{overlay}],"version":1}}"#),
+                "overlay set: has a member version",
+            ),
+            (
+                r#"{"overlays":[{"name":"x","subject":"package","value":{"type":"true"},"merge":"agree"}]}"#.to_string(),
+                "overlay x: has a member merge",
+            ),
+            (
+                format!(r#"{{"types":{{"T":{{"type":"string","items":{{"type":"string"}}}}}},"overlays":[{overlay}]}}"#),
+                "type T: has a member items",
+            ),
+            (
+                r#"{"overlays":[{"name":"x","subject":"package","value":{"ref":"T","description":"a"}}]}"#.to_string(),
+                "overlay x.value: has a member description",
+            ),
+        ] {
+            let found = compiled(set).expect_err("refused");
             assert!(found.contains(refusal), "{found}");
         }
     }
