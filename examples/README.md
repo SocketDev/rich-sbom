@@ -30,3 +30,4 @@ Each directory in the table shows one idea of MicroSBOM:
 - [keycards](keycards): who may do what in each room, through teams whose routes narrow scopes, with a spec of its own. `pnpm run build:native && pnpm run build && node examples/keycards/server.ts`
 - [galton](galton): exact path counts into a Galton board's bins, with bent pegs as replacements. `pnpm run build:native && pnpm run build && node examples/galton/server.ts`
 - [gauges](gauges): steps, time and memory gauges for engine runs against their limits, refusals included. `pnpm run build:native && pnpm run build && node examples/gauges/server.ts`
+- [dungeon](dungeon): heroes whose keys are replacements, and what each loses when a room caves in (`dropped`), on a spec with a domain binding. `pnpm run build:native && pnpm run build && node examples/dungeon/server.ts`

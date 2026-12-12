@@ -1,0 +1,247 @@
+{
+  "name": "dungeon",
+  "version": 1,
+  "inputTypeMember": "of",
+  "rules": {
+    "header": "D0",
+    "version": "D1",
+    "record": "D2",
+    "member": "D3",
+    "target": "D3",
+    "form": "D4",
+    "emptyList": "D5",
+    "lists": "D6",
+    "blocks": "D7",
+    "shared": "D8",
+    "reachable": "D9",
+    "unknown": "D13"
+  },
+  "kinds": [
+    {
+      "name": "place",
+      "identity": [
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ],
+      "slots": [],
+      "keys": {
+        "name": "n"
+      }
+    },
+    {
+      "name": "spot",
+      "identity": [
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ],
+      "slots": [
+        {
+          "role": "place",
+          "arity": "optional",
+          "target": "place"
+        },
+        {
+          "role": "leads",
+          "arity": "set",
+          "target": "spot"
+        }
+      ],
+      "keys": {
+        "name": "n",
+        "place": "p",
+        "leads": "l"
+      }
+    },
+    {
+      "name": "replacement",
+      "identity": [],
+      "slots": [
+        {
+          "role": "from",
+          "arity": "one",
+          "target": "spot"
+        },
+        {
+          "role": "to",
+          "arity": "one",
+          "target": "spot"
+        }
+      ],
+      "keys": {
+        "from": "f",
+        "to": "t"
+      }
+    },
+    {
+      "name": "hero",
+      "identity": [
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ],
+      "slots": [
+        {
+          "role": "start",
+          "arity": "one",
+          "target": "spot"
+        },
+        {
+          "role": "replacements",
+          "arity": "set",
+          "target": "replacement"
+        }
+      ],
+      "keys": {
+        "name": "n",
+        "start": "s",
+        "replacements": "r"
+      }
+    },
+    {
+      "name": "dungeon",
+      "identity": [
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ],
+      "slots": [
+        {
+          "role": "places",
+          "arity": "set",
+          "target": "place",
+          "required": true
+        },
+        {
+          "role": "spots",
+          "arity": "set",
+          "target": "spot",
+          "required": true
+        },
+        {
+          "role": "heroes",
+          "arity": "set",
+          "target": "hero"
+        },
+        {
+          "role": "treasure",
+          "arity": "one",
+          "target": "spot"
+        }
+      ],
+      "keys": {
+        "name": "n",
+        "places": "p",
+        "spots": "a",
+        "heroes": "h",
+        "treasure": "t"
+      }
+    }
+  ],
+  "blocks": [
+    {
+      "kind": "place",
+      "key": "p"
+    },
+    {
+      "kind": "spot",
+      "key": "a"
+    },
+    {
+      "kind": "replacement",
+      "key": "r"
+    },
+    {
+      "kind": "hero",
+      "key": "h"
+    },
+    {
+      "kind": "dungeon",
+      "key": "d"
+    }
+  ],
+  "declarations": {
+    "name": "declaration",
+    "key": "e",
+    "keys": {
+      "name": "n",
+      "subject": "s",
+      "repeatable": "r",
+      "shared": "h",
+      "value": "v",
+      "uses": "u"
+    }
+  },
+  "chunks": {
+    "name": "chunk",
+    "key": "c",
+    "keys": {
+      "name": "n",
+      "declaration": "d",
+      "value": "v"
+    }
+  },
+  "overlays": {
+    "name": "overlay",
+    "key": "o",
+    "keys": {
+      "name": "n",
+      "scope": "s",
+      "subjects": "u",
+      "values": "v",
+      "column": "c",
+      "lengths": "l",
+      "at": "a",
+      "entries": "e",
+      "declaration": "d"
+    }
+  },
+  "roots": "dungeon",
+  "nodeRules": [
+    {
+      "rule": "D10",
+      "check": "functionalPairs",
+      "kind": "hero",
+      "slot": "replacements",
+      "from": "from",
+      "to": "to",
+      "detail": "two replacements of the hero share a from, or a to is a from"
+    }
+  ],
+  "cycles": {
+    "rule": "D11",
+    "through": []
+  },
+  "references": {
+    "rule": "D12",
+    "forward": []
+  },
+  "walks": {
+    "explore": {
+      "from": "hero",
+      "roots": "start",
+      "step": "leads",
+      "rewrite": {
+        "slot": "replacements",
+        "from": "from",
+        "to": "to"
+      }
+    }
+  },
+  "subjects": {},
+  "lifts": [],
+  "extensions": [],
+  "domain": {
+    "walk": "explore",
+    "package": "place",
+    "dependencies": {
+      "kind": "spot",
+      "slot": "place"
+    }
+  }
+}
