@@ -256,6 +256,7 @@ async function macrographOf<P, Values, K extends ListKind>(
   list: Lister<K>,
   meter = new GraphTreeMeter(),
 ): Promise<Macrograph<K>> {
+  overlays.refuseUnknown()
   const { store } = overlays
   const numbering = await store.numbering()
   const graph = storeSubjectGraph(store, numbering)

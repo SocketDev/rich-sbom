@@ -156,7 +156,7 @@ fn lockfile_form_corpus() {
             Declared::of(&spec, declared["subject"].as_str()?, &paths)
         })
         .unwrap_or_else(|fail| panic!("{}: {fail:?}", case["name"]));
-        let found = Value::Array(found.into_iter().map(problem_json).collect());
+        let found = Value::Array(found.problems.into_iter().map(problem_json).collect());
         if found != case["expected"] {
             failed.push(format!(
                 "{}\n  expected {}\n  found    {found}",

@@ -4,6 +4,8 @@ use std::ops::Range;
 
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
+use crate::overlay::ordered::Json;
+
 /// A member's value as far as a record's form reads it.
 pub(crate) enum Light<'de> {
     Str(Cow<'de, str>),
@@ -29,6 +31,10 @@ pub(crate) struct Members<'de> {
     members: Vec<(Cow<'de, str>, Light<'de>)>,
     /// Array entries; a target is a number, so nothing else is kept.
     entries: Vec<Option<f64>>,
+    /// The keys of the block's records; none reads every member as known.
+    known: Option<Vec<String>>,
+    /// Members of other keys, by key.
+    unknown: Vec<(String, Json)>,
 }
 
 impl<'de> Members<'de> {
@@ -47,6 +53,28 @@ impl<'de> Members<'de> {
         &self.entries[range.clone()]
     }
 
+    /// Reads members of keys other than `keys` apart.
+    pub fn knowing(keys: Vec<String>) -> Self {
+        Members {
+            known: Some(keys),
+            ..Members::default()
+        }
+    }
+
+    /// The keys of the members `knowing` did not know, in record order.
+    pub fn unknown_keys(&self) -> impl Iterator<Item = &str> {
+        self.unknown.iter().map(|(key, _)| key.as_str())
+    }
+
+    /// The canonical JSON (§6) of the object of the members `knowing` did
+    /// not know; none without such members.
+    pub fn unknown_text(&self) -> Option<String> {
+        if self.unknown.is_empty() {
+            return None;
+        }
+        Some(crate::overlay::ordered::canonical_object(&self.unknown))
+    }
+
     /// The next record, none past the last; `Some(None)` for one that is no object.
     pub fn read_next<A: SeqAccess<'de>>(
         &mut self,
@@ -54,6 +82,7 @@ impl<'de> Members<'de> {
     ) -> Result<Option<Option<&Self>>, A::Error> {
         self.members.clear();
         self.entries.clear();
+        self.unknown.clear();
         let read = seq.next_element_seed(RecordSeed(self))?;
         Ok(read.map(|object| object.then_some(&*self)))
     }
@@ -108,6 +137,15 @@ impl<'de> Visitor<'de> for RecordSeed<'_, 'de> {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
         let members = self.0;
         while let Some(name) = map.next_key_seed(NameSeed)? {
+            let known = members
+                .known
+                .as_ref()
+                .is_none_or(|keys| keys.iter().any(|key| *key == name));
+            if !known {
+                let value = map.next_value::<Json>()?;
+                members.unknown.push((name.into_owned(), value));
+                continue;
+            }
             let value = map.next_value_seed(ValueSeed(&mut members.entries))?;
             members.members.push((name, value));
         }

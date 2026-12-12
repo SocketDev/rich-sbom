@@ -94,8 +94,10 @@ async function clashing(): Promise<MicroSBOM> {
   const composed = await composeMicroSBOMOverlays(
     AS_TEXT,
     identity,
-    await MicroSBOMOverlays.load(text, identity, AS_TEXT),
-    await MicroSBOMOverlays.load(number, identity, AS_TEXT),
+    [
+      await MicroSBOMOverlays.load(text, identity, AS_TEXT),
+      await MicroSBOMOverlays.load(number, identity, AS_TEXT),
+    ],
   )
   return composed.document()
 }
@@ -107,8 +109,10 @@ describe('Declared overlays', () => {
     const byNumbers = await composeMicroSBOMOverlays(
       AS_NUMBER,
       identity,
-      await MicroSBOMOverlays.load(await asNumber(), identity, AS_NUMBER),
-      await MicroSBOMOverlays.load(await asText(), identity, AS_NUMBER),
+      [
+        await MicroSBOMOverlays.load(await asNumber(), identity, AS_NUMBER),
+        await MicroSBOMOverlays.load(await asText(), identity, AS_NUMBER),
+      ],
     )
     expect(await byNumbers.document()).toEqual(doc)
     expect(await validateMicroSBOM(JSON.stringify(doc), AS_TEXT)).toEqual([])
@@ -126,8 +130,10 @@ describe('Declared overlays', () => {
     const composed = await composeMicroSBOMOverlays(
       AS_TEXT,
       identity,
-      await MicroSBOMOverlays.load(await asText(), identity, AS_TEXT),
-      await MicroSBOMOverlays.load(members, identity, AS_TEXT),
+      [
+        await MicroSBOMOverlays.load(await asText(), identity, AS_TEXT),
+        await MicroSBOMOverlays.load(members, identity, AS_TEXT),
+      ],
     )
     const doc = await composed.document()
     expect(declarations(doc)).toEqual(['example.x', 'example.x'])
@@ -141,8 +147,10 @@ describe('Declared overlays', () => {
     const carried = await composeMicroSBOMOverlays(
       MICRO_SBOM_OVERLAYS,
       identity,
-      await MicroSBOMOverlays.load(doc, identity, MICRO_SBOM_OVERLAYS),
-      await MicroSBOMOverlays.load(await documentOf(MICRO_SBOM_OVERLAYS, () => undefined), identity, MICRO_SBOM_OVERLAYS),
+      [
+        await MicroSBOMOverlays.load(doc, identity, MICRO_SBOM_OVERLAYS),
+        await MicroSBOMOverlays.load(await documentOf(MICRO_SBOM_OVERLAYS, () => undefined), identity, MICRO_SBOM_OVERLAYS),
+      ],
     )
     expect(await carried.document()).toEqual(doc)
     const read = await MicroSBOMOverlays.load(await carried.document(), identity, AS_TEXT)
@@ -154,15 +162,19 @@ describe('Declared overlays', () => {
     const known = await composeMicroSBOMOverlays(
       AS_TEXT,
       identity,
-      await MicroSBOMOverlays.load(doc, identity, AS_TEXT),
-      await MicroSBOMOverlays.load(doc, identity, AS_TEXT),
+      [
+        await MicroSBOMOverlays.load(doc, identity, AS_TEXT),
+        await MicroSBOMOverlays.load(doc, identity, AS_TEXT),
+      ],
     )
     expect(declarations(await known.document())).toEqual(['example.x'])
     const unknown = await composeMicroSBOMOverlays(
       MICRO_SBOM_OVERLAYS,
       identity,
-      await MicroSBOMOverlays.load(doc, identity, MICRO_SBOM_OVERLAYS),
-      await MicroSBOMOverlays.load(doc, identity, MICRO_SBOM_OVERLAYS),
+      [
+        await MicroSBOMOverlays.load(doc, identity, MICRO_SBOM_OVERLAYS),
+        await MicroSBOMOverlays.load(doc, identity, MICRO_SBOM_OVERLAYS),
+      ],
     )
     expect(declarations(await unknown.document())).toEqual(['example.x'])
     const e = doc.e ?? []
@@ -179,7 +191,7 @@ describe('Declared overlays', () => {
     const named = (name: string) => <R extends { n: string }>(record: R): R => ({ ...record, n: name })
     const broken = [
       withDeclaration(doc, () => e.length),
-      { ...doc, e: e.map(record => ({ ...record, v: { type: 'text' } })) },
+      { ...doc, e: e.map(record => ({ ...record, v: { type: 'list' } })) },
       { ...doc, e: e.map(record => ({ ...record, v: { type: 'string', description: 'x' } })) },
       { ...doc, e: e.map(named('example#x')), o: (doc.o ?? []).map(named('example#x')) },
     ]
@@ -218,8 +230,10 @@ describe('Declared overlays', () => {
       composeMicroSBOMOverlays(
         registry,
         identity,
-        await MicroSBOMOverlays.load(await asText(), identity, registry),
-        await MicroSBOMOverlays.load(two, identity, registry),
+        [
+          await MicroSBOMOverlays.load(await asText(), identity, registry),
+          await MicroSBOMOverlays.load(two, identity, registry),
+        ],
       )
     await expect(compose(AS_TEXT)).rejects.toMatchObject({ rule: 'O3', overlay: 'example.x' })
     await expect(compose(MICRO_SBOM_OVERLAYS)).rejects.toMatchObject({ rule: 'O3', overlay: 'example.x' })
@@ -262,13 +276,15 @@ describe('Declared overlays', () => {
     const composing = composeMicroSBOMOverlays(
       AS_TEXT,
       identity,
-      await MicroSBOMOverlays.load(doc, identity, AS_TEXT),
-      await MicroSBOMOverlays.load(eight, identity, AS_TEXT),
+      [
+        await MicroSBOMOverlays.load(doc, identity, AS_TEXT),
+        await MicroSBOMOverlays.load(eight, identity, AS_TEXT),
+      ],
     )
     await expect(composing).rejects.toThrow(/^O3: overlay example\.x has two values for one package$/)
   })
 
-  it('differ only in members a reader does not know, and are merged once rewritten', async () => {
+  it('differ only in members a reader does not know, and are merged once rewritten dropping them', async () => {
     const doc = await asText()
     const e = doc.e ?? []
     const at = e.findIndex(record => record.n === 'example.x')
@@ -277,8 +293,14 @@ describe('Declared overlays', () => {
       d => (d === at ? at + 1 : d),
     )
     expect(await validateMicroSBOM(JSON.stringify(noted), AS_TEXT)).toEqual([])
-    expect(await (await MicroSBOMOverlays.load(noted, identity, AS_TEXT)).document()).toEqual(doc)
-    expect(await (await MicroSBOMOverlays.load(noted, identity, MICRO_SBOM_OVERLAYS)).document()).toEqual(doc)
+    const rewritten = async <Values>(registry: GraphOverlayRegistry<Values>) => {
+      const read = await MicroSBOMOverlays.load(noted, identity, registry)
+      expect(read.unknown).toEqual([{ part: 'member', block: 'declaration', key: 'note' }])
+      await expect(read.document()).rejects.toMatchObject({ rule: 'E8' })
+      return (await composeMicroSBOMOverlays(registry, identity, [read], { dropUnknown: true })).document()
+    }
+    expect(await rewritten(AS_TEXT)).toEqual(doc)
+    expect(await rewritten(MICRO_SBOM_OVERLAYS)).toEqual(doc)
   })
 
   it('key a macrograph by name and declaration where names clash, and read back', async () => {

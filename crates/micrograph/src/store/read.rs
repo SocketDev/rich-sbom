@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use super::{Numbering, Store};
 use crate::graph::layout::Layout;
-use crate::graph::nodes::{Alike, list_break, node_breaks};
+use crate::graph::nodes::{Alike, copy_rows, list_break, node_breaks};
 use crate::graph::records::{Records, read_records};
+use crate::graph::unknown::{Unknown, UnknownParts};
 use crate::graph::within::reached_within_breaks;
 use crate::spec::Spec;
 use crate::work::{Done, Fail, error};
@@ -113,6 +114,7 @@ impl Store {
         }
         let numbering = Arc::new(Numbering::new(&spec, tables, records.size)?);
         self.builder.loaded = records.size > 0;
+        self.unknown = layout.unknown;
         self.builder.shrink_to_fit();
         self.builder.touched = false;
         self.numbered = Some(numbering.clone());
@@ -121,15 +123,23 @@ impl Store {
     }
 
     /// Unlike `load`, takes each block's records in any order, merging them
-    /// with what the store holds.
-    pub fn add_document(&mut self, json: &[u8]) -> Done<()> {
-        let records = Store::read_document(self.spec(), json)?;
+    /// with what the store holds. Refuses a document holding node blocks or
+    /// members the spec does not know (E8), unless `drop_unknown`: then it
+    /// takes the document without them and gives what it dropped.
+    pub fn add_document(&mut self, json: &[u8], drop_unknown: bool) -> Done<UnknownParts> {
+        let (records, dropped) = Store::read_document(self.spec(), json, drop_unknown)?;
         self.add_read(records)
-            .map_err(|fail| Store::named(self.spec(), json, fail))
+            .map_err(|fail| Store::named(self.spec(), json, fail))?;
+        Ok(dropped)
     }
 
-    /// A document's records as `add_document` takes them, read apart from any store.
-    pub fn read_document(spec: &Spec, json: &[u8]) -> Done<ReadDocument> {
+    /// A document's records as `add_document` takes them, read apart from
+    /// any store, and what of it `drop_unknown` dropped.
+    pub fn read_document(
+        spec: &Spec,
+        json: &[u8],
+        drop_unknown: bool,
+    ) -> Done<(ReadDocument, UnknownParts)> {
         let mut records = Records::default();
         let layout = read_records(spec, json, &mut records, true, |_, _| None)?;
         if let Some(fail) = node_refusal(spec, &records, &layout, false) {
@@ -138,7 +148,29 @@ impl Store {
         if let Some(fail) = within_refusal(spec, &records, &layout) {
             return Err(fail);
         }
-        Ok(ReadDocument(records))
+        let dropped = layout.unknown;
+        if dropped.is_empty() {
+            return Ok((ReadDocument(records), dropped));
+        }
+        if !drop_unknown && let Some(fail) = dropped.refusal(&spec.rules.unknown) {
+            return Err(fail);
+        }
+        if !dropped
+            .parts()
+            .iter()
+            .any(|part| matches!(part, Unknown::Member { .. }))
+        {
+            return Ok((ReadDocument(records), dropped));
+        }
+        let nodes: Vec<i32> = (0..records.size as i32).collect();
+        let known = copy_rows(
+            spec,
+            &records,
+            &nodes,
+            |rows, text| rows.intern(text),
+            |target| target,
+        )?;
+        Ok((ReadDocument(known), dropped))
     }
 
     /// Adds what `read_document` read.

@@ -13,7 +13,8 @@
     "lists": "W4",
     "blocks": "W11",
     "shared": "W8",
-    "reachable": "W7"
+    "reachable": "W7",
+    "unknown": "E8"
   },
   "kinds": [
     {

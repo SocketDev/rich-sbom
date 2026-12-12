@@ -15,6 +15,7 @@ import {
   corpusFiles,
   corpusHostOverlays,
   corpusLines,
+  corpusSpec,
   field,
   isCorpusRegistryName,
   positions,
@@ -22,11 +23,13 @@ import {
   text,
   texts,
 } from '../helpers/test-corpus.js'
-import { corpusLoadAnswer, corpusRewritten } from '../helpers/test-corpus-format.js'
+import { corpusLoadAnswer, corpusRewrite } from '../helpers/test-corpus-format.js'
 import { exportedText } from '../helpers/test-generated-values.js'
 import { laidOut } from '../helpers/test-record-list.js'
 import { identity, rejection } from '../helpers/test-utils.js'
 import { storeAnswer, storeCaseOf } from '../helpers/test-corpus-store.js'
+import { corpusExtensionAnswer } from '../helpers/test-corpus-extension.js'
+import { valueCoreProblems } from '../helpers/test-corpus-core.js'
 import { importMicroSBOM } from '../../src/format/micro-sbom-import.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
 
@@ -159,8 +162,11 @@ describe('the format corpus: loading and listing overlays', () => {
     }
     expect(await corpusLoadAnswer(JSON.parse(document), registry)).toEqual(field(each, 'expected'))
     const rewritten = field(each, 'rewritten')
-    if (rewritten !== undefined) {
-      expect(await corpusRewritten(JSON.parse(document), registry)).toBe(rewritten)
+    const rewriteRefused = field(each, 'rewriteRefused')
+    if (rewritten !== undefined || rewriteRefused !== undefined) {
+      expect(await corpusRewrite(JSON.parse(document), registry)).toEqual(
+        rewritten === undefined ? { rewriteRefused } : { rewritten },
+      )
     }
     let listed: unknown
     try {
@@ -296,6 +302,30 @@ describe('the format corpus: stores', () => {
     // A refusal of the text may be one its parsed value cannot show.
     if (field(field(expected, 'refused'), 'kind') !== 'text') {
       expect(await storeAnswer(spec, stores, text => JSON.parse(text))).toEqual(expected)
+    }
+  })
+})
+
+describe('the format corpus: a later grammar read by the current reader', () => {
+  it.each(corpusLines('format/extension.jsonl').map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
+    const registry = text(each, 'registry')
+    if (!isCorpusRegistryName(registry)) {
+      throw new Error(`The corpus has no registry ${registry}`)
+    }
+    const document = field(each, 'document')
+    const found = await corpusExtensionAnswer(document, registry)
+    expect(found).toEqual(field(each, 'expected'))
+    const base = field(each, 'base')
+    if (base !== undefined) {
+      const read = await corpusExtensionAnswer(base, registry)
+      expect(read.validation.problems).toEqual(found.validation.problems)
+      expect(read.loaded).toEqual(found.loaded)
+      expect('text' in found.dropped).toBe(true)
+      expect('text' in read.dropped && read.dropped.text).toEqual('text' in found.dropped && found.dropped.text)
+    }
+    const newer = field(each, 'newer')
+    if (typeof newer === 'string') {
+      expect(await valueCoreProblems(corpusSpec(newer), document)).toEqual([])
     }
   })
 })

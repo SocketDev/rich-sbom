@@ -28,8 +28,8 @@ import type { GeneratedValues } from '../helpers/test-generated-values.js'
 
 type Overlays = MicroSBOMOverlays<string, GeneratedValues>
 
-function imported(text: string): Promise<Overlays> {
-  return importMicroSBOM(text, identity, GENERATED_REGISTRY)
+function imported(text: string, dropUnknown = false): Promise<Overlays> {
+  return importMicroSBOM(text, identity, GENERATED_REGISTRY, { dropUnknown })
 }
 
 type ErrorClass =
@@ -220,7 +220,7 @@ describe('importMicroSBOM', () => {
     }
   })
 
-  it('skips members and overlays it does not know (E3)', async () => {
+  it('refuses members and overlays it does not know (E8), or drops them', async () => {
     const macrograph = await modules()
     const expected = await asMicrograph(await imported(JSON.stringify(macrograph)))
     const text = withWorkspace(macrograph, workspace => ({
@@ -229,19 +229,48 @@ describe('importMicroSBOM', () => {
       overlays: { example: { unknown: { a: 1 } }, other: {}, more: 5 },
       members: workspace.members.map(member => ({ ...member, extra: true })),
     }))
-    expect(await asMicrograph(await imported(text))).toBe(expected)
+    await expect(imported(text)).rejects.toMatchObject({ rule: 'E8' })
+    const read = await imported(text, true)
+    expect(await asMicrograph(read)).toBe(expected)
+    expect(read.dropped).toEqual([
+      { part: 'member', block: 'workspace', key: 'later' },
+      { part: 'overlay', name: 'example' },
+      { part: 'overlay', name: 'other' },
+      { part: 'overlay', name: 'more' },
+      { part: 'member', block: 'member', key: 'extra' },
+    ])
   })
 
-  it('skips values on a package object outside a producer (E3)', async () => {
+  it('takes entries that differ only in members it drops as one (E8)', async () => {
+    const macrograph = await modules()
+    const expected = await asMicrograph(await imported(JSON.stringify(macrograph)))
+    const text = withWorkspace(macrograph, workspace => {
+      const dependencies = workspace.dependencies ?? []
+      const last = dependencies.at(-1)
+      if (!last) {
+        throw new Error('The example has no dependency')
+      }
+      return { ...workspace, dependencies: [...dependencies, { ...last, later: 1 }] }
+    })
+    await expect(imported(text)).rejects.toMatchObject({ rule: 'E8' })
+    const read = await imported(text, true)
+    expect(await asMicrograph(read)).toBe(expected)
+    expect(read.dropped).toEqual([{ part: 'member', block: 'dependency', key: 'later' }])
+  })
+
+  it('drops values on a package object outside a producer (E8)', async () => {
     const macrograph = await modules()
     const overlays = { test: { package: [{}] } }
     const listed = (pkg: object) => declared(
       { ...macrograph, packages: [{ package: pkg, overlays }] },
       overlays,
     )
-    const expected = await asMicrograph(await imported(listed({ id: 'beta@2.0.0' })))
+    const expected = await asMicrograph(await imported(listed({ id: 'beta@2.0.0' }), true))
     const text = listed({ id: 'beta@2.0.0', overlays: { test: { producerPackage: {} } } })
-    expect(await asMicrograph(await imported(text))).toBe(expected)
+    await expect(imported(text)).rejects.toMatchObject({ rule: 'E8' })
+    const read = await imported(text, true)
+    expect(await asMicrograph(read)).toBe(expected)
+    expect(read.dropped).toContainEqual({ part: 'member', block: 'package', key: 'overlays' })
   })
 
   it('refuses a broken macrograph by the rule it breaks', async () => {

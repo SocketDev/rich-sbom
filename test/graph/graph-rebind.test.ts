@@ -115,6 +115,7 @@ describe('rebindGraphOverlays', () => {
 
     expect(await rebindGraphOverlays(old.overlays, now.overlays, cut)).toEqual({
       ambiguous: 0,
+      dropped: [],
     })
 
     const nowNorth = legs(now, now.main, now.north)
@@ -199,7 +200,7 @@ describe('rebindGraphOverlays', () => {
 
     expect(
       await rebindGraphOverlays(old.overlays, now.overlays, new Map()),
-    ).toEqual({ ambiguous: 2 })
+    ).toEqual({ ambiguous: 2, dropped: [] })
 
     expect(now.overlays.size('atlas.open')).toBe(1)
     expect(

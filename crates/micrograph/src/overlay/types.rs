@@ -141,6 +141,11 @@ pub fn refuse_slash(name: &str, place: &str) -> Result<(), TypeError> {
 /// Resolves a type's name to the type, as its set or declaration names it.
 pub type Resolver<'a> = dyn Fn(&str, &str) -> Result<Type, TypeError> + 'a;
 
+/// The value types `value_type` reads (§8).
+pub const VALUE_TYPES: [&str; 11] = [
+    "string", "hex", "natural", "true", "boolean", "json", "enum", "list", "map", "object", "union",
+];
+
 /// A type's JSON compiled; `canonical` takes a union's alternatives in any
 /// order, as a declaration's canonical JSON keeps none.
 pub fn value_type(
@@ -545,5 +550,28 @@ pub fn unions_in_order(at: &ValueType) -> bool {
             .iter()
             .all(|(_, property)| unions_in_order(property)),
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TypeError, VALUE_TYPES, value_type};
+    use crate::overlay::ordered::Json;
+
+    fn kind_of(name: &str) -> Result<(), TypeError> {
+        let value = Json::Object(vec![("type".to_string(), Json::String(name.to_string()))]);
+        let none = |_: &str, place: &str| super::fail(place, "names no type");
+        value_type(&value, &none, "value", true).map(|_| ())
+    }
+
+    #[test]
+    fn value_types_are_the_ones_value_type_reads() {
+        let unread = |name: &str| {
+            kind_of(name).is_err_and(|TypeError(message)| message.ends_with("has no value type"))
+        };
+        for name in VALUE_TYPES {
+            assert!(!unread(name), "{name}");
+        }
+        assert!(unread("decimal"));
     }
 }

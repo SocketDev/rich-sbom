@@ -4,7 +4,10 @@ use std::sync::Arc;
 use crate::util::seeded::{HashMap, HashSet};
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
-use crate::overlay::declarations::{DeclarationMembers, Declared, read_declarations};
+use crate::graph::unknown::{Unknown, UnknownParts};
+use crate::overlay::declarations::{
+    DeclarationMembers, Declared, ReadDeclarations, read_declarations,
+};
 use crate::overlay::error::OverlayError;
 use crate::overlay::json::{Id, Pool, View};
 use crate::overlay::ordered::Json;
@@ -176,6 +179,28 @@ pub struct ChunkRecord {
     pub value: Option<Id>,
 }
 
+fn unknown_members<'k>(
+    block: &RecordBlock,
+    keys: impl Iterator<Item = &'k str>,
+    unknown: &mut UnknownParts,
+) {
+    let mut listed = crate::util::seeded::HashSet::<&str>::default();
+    for key in keys {
+        if !block.keys.iter().any(|(_, known)| known == key) && listed.insert(key) {
+            unknown.add(Unknown::Member {
+                block: block.name.clone(),
+                key: key.to_string(),
+            });
+        }
+    }
+}
+
+/// Whether a record's `name` is `declared`'s, or under it (O1).
+fn named_under(name: &str, declared: &str) -> bool {
+    name.strip_prefix(declared)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// `graphOverlayRecords`: a document's records, each named by its owner's key.
 pub struct OverlayRecords {
     pub declarations: Vec<(usize, Arc<Declared>)>,
@@ -184,6 +209,8 @@ pub struct OverlayRecords {
     /// By key, in the order their first records are; each record's members by name.
     pub scoped: Vec<(String, Vec<Members>)>,
     pub chunks: HashMap<usize, ChunkRecord>,
+    /// The declarations and undeclared records it skips (E3).
+    pub unknown: UnknownParts,
 }
 
 fn declaration_members(block: &RecordBlock, members: &[(String, Json)]) -> DeclarationMembers {
@@ -223,11 +250,55 @@ pub fn overlay_records(
                 .map(|record| (at, declaration_members(&spec.declarations, record)))
         })
         .collect();
-    let declarations: Vec<(usize, Arc<Declared>)> =
-        read_declarations(&members, &subjects, &owners.built_ins)?
-            .into_iter()
-            .map(|(at, declared, _)| (at, declared))
+    let ReadDeclarations { read, skipped } =
+        read_declarations(&members, &subjects, &owners.built_ins)?;
+    let declarations: Vec<(usize, Arc<Declared>)> = read
+        .into_iter()
+        .map(|(at, declared, _)| (at, declared))
+        .collect();
+    let mut unknown = UnknownParts::default();
+    for each in &skipped {
+        unknown.add(Unknown::Declaration {
+            at: each.at as usize,
+            name: each.name.clone(),
+        });
+    }
+    unknown_members(
+        &spec.declarations,
+        members
+            .iter()
+            .flat_map(|(_, each)| each.unknown.iter().map(|(key, _)| key.as_str())),
+        &mut unknown,
+    );
+    for (block, records) in [
+        (&spec.chunks, &written.chunks),
+        (&spec.overlays, &written.overlays),
+    ] {
+        let known: Vec<_> = block
+            .keys
+            .iter()
+            .filter_map(|(_, key)| pool.known_symbol(key))
             .collect();
+        let fields = records
+            .iter()
+            .flatten()
+            .flat_map(|&id| match pool.view(id) {
+                View::Object(fields) => fields,
+                _ => &[],
+            })
+            .filter(|(symbol, _)| !known.contains(symbol));
+        unknown_members(
+            block,
+            fields.map(|&(symbol, _)| pool.name(symbol)),
+            &mut unknown,
+        );
+    }
+    let skipped_at: HashMap<u64, usize> = skipped
+        .iter()
+        .enumerate()
+        .map(|(found, each)| (each.at, found))
+        .collect();
+    let mut named_skipped: Vec<bool> = vec![false; skipped.len()];
     for (at, declared) in &declarations {
         owners.read_declaration(*at, declared);
     }
@@ -245,14 +316,33 @@ pub fn overlay_records(
      -> Result<Option<String>, OverlayError> {
         let Some(declaration) = declaration else {
             let owner = name.split('/').next().unwrap_or(name);
-            return Ok(owners.built_in_of(owner).map(|owner| {
+            let key = owners.built_in_of(owner).map(|owner| {
                 if owner.key == owner.name {
                     name.to_string()
                 } else {
                     format!("{}{}", owner.key, &name[owner.name.len()..])
                 }
-            }));
+            });
+            if key.is_none() {
+                unknown.add(Unknown::Overlay(owner.to_string()));
+            }
+            return Ok(key);
         };
+        if let Some(&found) = pool
+            .as_position(declaration)
+            .and_then(|position| skipped_at.get(&position))
+        {
+            let declared = &skipped[found].name;
+            if !named_under(name, declared) {
+                return Err(OverlayError::new(
+                    "O1",
+                    name,
+                    format!("has a record, {place}, declared as {declared}"),
+                ));
+            }
+            named_skipped[found] = true;
+            return Ok(None);
+        }
         let found = pool.as_position(declaration).and_then(|position| {
             let &found = declared_at.get(&position)?;
             Some((position, declarations[found].1.clone()))
@@ -274,7 +364,7 @@ pub fn overlay_records(
                 format!("has a record, {place}, of a declared type with no records"),
             ));
         }
-        if name != declared.name && !name.starts_with(&format!("{}/", declared.name)) {
+        if !named_under(name, &declared.name) {
             return Err(OverlayError::new(
                 "O1",
                 name,
@@ -327,6 +417,24 @@ pub fn overlay_records(
         }
     }
     let mut pending = named_declarations.clone();
+    let mut skipped_pending: Vec<usize> = (0..skipped.len())
+        .filter(|&found| named_skipped[found])
+        .collect();
+    while let Some(found) = skipped_pending.pop() {
+        for position in &skipped[found].uses {
+            if let Some(&used) = skipped_at.get(position) {
+                if !named_skipped[used] {
+                    named_skipped[used] = true;
+                    skipped_pending.push(used);
+                }
+            } else if let Some(&used) = declared_at.get(position) {
+                let used = &declarations[used].1;
+                if named_digests.insert(used.digest.clone()) {
+                    pending.push(used.clone());
+                }
+            }
+        }
+    }
     while let Some(next) = pending.pop() {
         for use_ in &next.uses {
             if named_digests.insert(use_.digest.clone()) {
@@ -343,10 +451,23 @@ pub fn overlay_records(
             ));
         }
     }
+    for (found, each) in skipped.iter().enumerate() {
+        if !named_skipped[found] {
+            return Err(OverlayError::new(
+                "O1",
+                each.name.clone(),
+                format!(
+                    "has a declaration, {}, that no record or declaration names",
+                    each.at
+                ),
+            ));
+        }
+    }
     Ok(OverlayRecords {
         declarations,
         members,
         scoped,
         chunks,
+        unknown,
     })
 }

@@ -4,8 +4,9 @@ use crate::util::seeded::{HashMap, HashSet};
 
 use crate::graph::document::Problem;
 use crate::graph::layout::Layout;
-use crate::graph::problems::core_graph;
+use crate::graph::problems::{Validation, core_graph};
 use crate::graph::records::Records;
+use crate::graph::unknown::UnknownParts;
 use crate::lockfile::extension_breaks;
 use crate::lockfile::form::{Declared, bind_extensions};
 use crate::overlay::chunks::RecordReader;
@@ -55,6 +56,8 @@ fn overlay_problem(owners: &Owners, error: &OverlayError) -> Problem {
 pub struct OverlayProblems {
     pub problems: Vec<Problem>,
     pub paths: Option<HashMap<String, Vec<i32>>>,
+    /// The declarations and undeclared records skipped (E3).
+    pub unknown: UnknownParts,
 }
 
 /// The overlay rules (O1 to O4, and W8 of declarations and chunks) on a
@@ -80,9 +83,11 @@ pub fn overlay_problems(
             return Ok(OverlayProblems {
                 problems: vec![Problem::of(error.rule, error.message())],
                 paths: None,
+                unknown: UnknownParts::default(),
             });
         }
     };
+    let unknown = overlay.unknown.clone();
     let mut problems = Vec::new();
     let declarations = &spec.declarations.name;
     let mut declaration_at: HashMap<&str, usize> = HashMap::default();
@@ -152,6 +157,7 @@ pub fn overlay_problems(
             return Ok(OverlayProblems {
                 problems,
                 paths: Some(paths),
+                unknown,
             });
         }
         Err(other) => return Err(other),
@@ -205,6 +211,7 @@ pub fn overlay_problems(
     Ok(OverlayProblems {
         problems,
         paths: Some(paths),
+        unknown,
     })
 }
 
@@ -346,10 +353,15 @@ pub fn validate(
     registry: &Registry,
     built_ins: impl Into<Arc<Registry>>,
     options: ValidateOptions,
-) -> Read<Vec<Problem>> {
+) -> Read<Validation> {
     let core = core_graph(spec, json)?;
+    let mut found = Validation {
+        unknown: core.unknown,
+        ..Validation::default()
+    };
     let Some((layout, records)) = core.graph else {
-        return Ok(core.problems);
+        found.problems = core.problems;
+        return Ok(found);
     };
     let extensions = if options.lockfile_form {
         bind_extensions(spec)?
@@ -371,8 +383,9 @@ pub fn validate(
         .collect();
     let kept: Vec<&str> = declared.iter().map(|(name, _)| *name).collect();
     let OverlayProblems {
-        mut problems,
+        problems,
         paths,
+        unknown,
     } = overlay_problems(
         spec.clone(),
         text,
@@ -383,13 +396,17 @@ pub fn validate(
         options.item_budget,
         &kept,
     )?;
+    found.problems = problems;
+    found.unknown.extend(&unknown);
     let Some(paths) = paths else {
-        return Ok(problems);
+        return Ok(found);
     };
     let of = |name: &str| {
         let (_, subject) = declared.iter().find(|(known, _)| *known == name)?;
         Declared::of(spec, subject, paths.get(name)?)
     };
-    problems.extend(extension_breaks(spec, &extensions, &layout, &records, of)?);
-    Ok(problems)
+    let breaks = extension_breaks(spec, &extensions, &layout, &records, of)?;
+    found.problems.extend(breaks.problems);
+    found.unchecked = breaks.unchecked;
+    Ok(found)
 }

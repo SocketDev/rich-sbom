@@ -403,6 +403,7 @@ pub struct Rules {
     pub blocks: String,
     pub shared: String,
     pub reachable: String,
+    pub unknown: String,
 }
 
 /// The members every micrograph and its overlay records have (§3, §8).

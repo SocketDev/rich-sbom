@@ -81,7 +81,10 @@ export const GENERATED_REGISTRY: GraphOverlayRegistry<GeneratedValues> = {
     value: {
       type: 'object',
       properties: new Map<string, GraphValueType>([
-        ['notes', { type: 'list', items: { type: 'shared', name: 'test.note', value: { type: 'json' } } }],
+        [
+          'notes',
+          { type: 'list', items: { type: 'shared', name: 'test.note', value: { type: 'json' } } },
+        ],
         ['lines', { type: 'list', items: { type: 'natural' } }],
       ]),
       required: [],
@@ -165,8 +168,7 @@ export async function twoProducers(
   return composeMicroSBOMOverlays(
     GENERATED_REGISTRY,
     identity,
-    await withValues(doc, seed),
-    await withValues(other, seed + 1),
+    [await withValues(doc, seed), await withValues(other, seed + 1)],
   )
 }
 

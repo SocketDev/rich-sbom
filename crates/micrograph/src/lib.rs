@@ -12,8 +12,10 @@ mod work;
 
 pub use build::Builder;
 pub use graph::document::Problem;
+pub use graph::problems::Validation;
 pub use graph::problems::core_problems;
 pub use graph::records::Records;
+pub use graph::unknown::{Unknown, UnknownParts};
 pub use lockfile::encoding::{
     AddedMember, EncodedGroup, Encoding, Graph as LockfileGraph, Workspace as LockfileWorkspace,
 };

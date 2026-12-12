@@ -509,8 +509,16 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     })
     const text = written(withRecords(...located({ values: [[0]], column: '000' })))
     expect(await run('validate', doc)).toMatchObject(rules())
-    expect(await run('compose', doc)).toMatchObject(
-      returned({ rules: [], text }),
+    expect(await run('compose', doc)).toMatchObject(threw('MicroSBOMRecordError', 'E8'))
+    expect(await run('composeDropping', doc)).toMatchObject(
+      returned({
+        rules: [],
+        text,
+        dropped: [
+          { part: 'member', block: 'package', key: 'note' },
+          { part: 'block', key: 'example.extra' },
+        ],
+      }),
     )
   })
 
@@ -781,8 +789,9 @@ describe.concurrent('overlay forms and items', { timeout: 60_000 }, () => {
         { type: 'overlay', name, scope: 'x', subjects: -1 },
       )
       expect(await run('validate', doc)).toMatchObject(rules())
-      expect(await run('compose', doc)).toMatchObject(
-        returned({ rules: [], text: written(base()) }),
+      expect(await run('compose', doc)).toMatchObject(threw('MicroSBOMRecordError', 'E8'))
+      expect(await run('composeDropping', doc)).toMatchObject(
+        returned({ rules: [], text: written(base()), dropped: [{ part: 'overlay', name }] }),
       )
     },
   )
@@ -851,8 +860,8 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
       '{"i":"alpha@1"}',
       '{"i":"alpha@1","__proto__":{"i":"other"}}',
     )
-    expect(await run('compose', { text: inRecord })).toMatchObject(
-      returned({ rules: [], text: written(base()) }),
+    expect(await run('composeDropping', { text: inRecord })).toMatchObject(
+      returned({ rules: [], text: written(base()), dropped: [{ part: 'member', block: 'package', key: '__proto__' }] }),
     )
     const named = changed(5, 'key', '__proto__')
     named[1] = { type: 'package', id: 'constructor' }

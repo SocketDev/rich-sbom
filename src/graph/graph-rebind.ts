@@ -16,6 +16,8 @@ import type {
   GraphSubjectLevel,
   GraphWalk,
 } from './graph-spec.js'
+import { addUnknownParts } from './graph-builder.js'
+import type { GraphRewriteOptions, GraphUnknownPart } from './graph-builder.js'
 import type {
   GraphOverlayLoadOptions,
   GraphOverlayNumbering,
@@ -38,6 +40,8 @@ export type GraphRebound = {
   // read alike to them, each once per tree, or because their key is shared
   // by two new nodes, not exactly one of them with their skeleton.
   ambiguous: number
+  // What `from` read around and `to` does not get (E8).
+  dropped: GraphUnknownPart[]
 }
 
 /**
@@ -53,7 +57,7 @@ export async function rebindGraphOverlays<
   from: GraphOverlays<S, Values>,
   to: GraphOverlays<T, Values>,
   cut: GraphCut,
-  { treeBudget, meter }: GraphOverlayLoadOptions = {},
+  { treeBudget, meter, dropUnknown = false }: GraphOverlayLoadOptions & GraphRewriteOptions = {},
 ): Promise<GraphRebound> {
   const { spec } = from.store
   if (to.store.spec !== spec) {
@@ -65,6 +69,7 @@ export async function rebindGraphOverlays<
   if (!rebinding) {
     throw new Error(`The ${spec.name} spec declares no rebinding`)
   }
+  const dropped = from.dropping({ dropUnknown })
   const readings = new Map<string, number>()
   const charged = meter ?? new GraphTreeMeter(treeBudget)
   const before = await bindingSide(from.store, rebinding, readings, charged)
@@ -102,7 +107,8 @@ export async function rebindGraphOverlays<
       }
     }
   }
-  return { ambiguous }
+  addUnknownParts(to.store.dropped, dropped)
+  return { ambiguous, dropped }
 }
 
 function cutNodes(

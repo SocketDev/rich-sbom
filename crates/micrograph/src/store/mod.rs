@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::build::{Builder, Mark};
 use crate::graph::records::Records;
+use crate::graph::unknown::UnknownParts;
 use crate::spec::Spec;
 use crate::work::{Done, error};
 
@@ -69,6 +70,7 @@ impl Numbering {
 pub struct StoreMark {
     builder: Mark,
     read: Option<Arc<Numbering>>,
+    unknown: UnknownParts,
 }
 
 impl StoreMark {
@@ -89,6 +91,7 @@ pub struct Store {
     read: Option<Arc<Numbering>>,
     // The size each roll-back that dropped nodes left.
     cuts: Vec<usize>,
+    unknown: UnknownParts,
 }
 
 impl Store {
@@ -98,6 +101,20 @@ impl Store {
             numbered: None,
             read: None,
             cuts: Vec::new(),
+            unknown: UnknownParts::default(),
+        }
+    }
+
+    /// What of the document it loaded the spec does not know, which a rewrite would drop (E8).
+    pub fn unknown(&self) -> &UnknownParts {
+        &self.unknown
+    }
+
+    /// Refuses a rewrite that would drop what it holds and does not know (E8).
+    pub fn refuse_unknown(&self) -> Done<()> {
+        match self.unknown.refusal(&self.spec().rules.unknown) {
+            Some(fail) => Err(fail),
+            None => Ok(()),
         }
     }
 
@@ -112,6 +129,7 @@ impl Store {
         self.builder = loaded.builder;
         self.numbered = loaded.numbered;
         self.read = loaded.read;
+        self.unknown = loaded.unknown;
         Ok(())
     }
 
@@ -216,6 +234,7 @@ impl Store {
         StoreMark {
             builder: self.builder.mark(),
             read: self.read.clone(),
+            unknown: self.unknown.clone(),
         }
     }
 
@@ -232,6 +251,7 @@ impl Store {
         }
         self.builder.roll_back(mark.builder);
         self.read = mark.read;
+        self.unknown = mark.unknown;
     }
 
     pub(super) fn changed_since(&mut self, size: usize) {

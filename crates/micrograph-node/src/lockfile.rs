@@ -8,14 +8,13 @@ use napi_derive::napi;
 
 use micrograph::{
     Declared, Done, Encoding, Fail, FlagOrder, GroupInput, LockfileGraph, LockfileWorkspace,
-    LockfileWriter, MemberInput, Problem, Roles, SingleMember, Spec, Subjects, Written,
+    LockfileWriter, MemberInput, Roles, SingleMember, Spec, Subjects, Validation, Written,
     bind_extensions, extension_problems, i_json_string, single_member_graph,
 };
 
+use crate::overlay::NativeValidation;
 use crate::store::{NativeStore, Settled, StoreTask, StoreToken};
-use crate::{
-    NativeProblem, NativeSpec, failed, invalid, locked, panicked, refused, starts_cover, thrown,
-};
+use crate::{NativeSpec, failed, invalid, locked, panicked, refused, starts_cover, thrown};
 
 struct State<W> {
     workspace: W,
@@ -388,10 +387,10 @@ pub struct ExtensionProblemsTask {
 }
 
 impl Task for ExtensionProblemsTask {
-    type Output = Vec<Problem>;
-    type JsValue = Vec<NativeProblem>;
+    type Output = Validation;
+    type JsValue = NativeValidation;
 
-    fn compute(&mut self) -> napi::Result<Vec<Problem>> {
+    fn compute(&mut self) -> napi::Result<Validation> {
         let ExtensionProblemsTask {
             spec,
             document,
@@ -409,14 +408,14 @@ impl Task for ExtensionProblemsTask {
         }
     }
 
-    fn resolve(&mut self, _: Env, problems: Vec<Problem>) -> napi::Result<Vec<NativeProblem>> {
-        Ok(problems.into_iter().map(NativeProblem::from).collect())
+    fn resolve(&mut self, _: Env, found: Validation) -> napi::Result<NativeValidation> {
+        Ok(NativeValidation::from(found))
     }
 }
 
 /// The spec's extensions on a document's JSON text, given the paths of the
 /// overlays they read, past the spec's own rules, on the threadpool.
-#[napi(ts_return_type = "Promise<NativeProblem[]>", catch_unwind)]
+#[napi(ts_return_type = "Promise<NativeValidation>", catch_unwind)]
 pub fn extension_problems_of(
     spec: &NativeSpec,
     document: Buffer,

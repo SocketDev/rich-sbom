@@ -23,7 +23,8 @@ mod store;
 use micrograph::{
     Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues,
     Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Refusal, Rule, RunOptions, Spec,
-    SubjectSet, Universe, compile, core_problems, js_number, read_optional_number,
+    SubjectSet, Universe, Unknown, UnknownParts, compile, core_problems, js_number,
+    read_optional_number,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -113,6 +114,55 @@ impl NativeSpec {
     pub fn compiled(&self) -> String {
         self.spec.describe()
     }
+}
+
+/// A part of a document its reader does not know: `part` is `block` (by
+/// `key`), `member` (by `block` and `key`), `overlay` (by `name`) or
+/// `declaration` (by `at` and `name`).
+#[napi(object, object_from_js = false)]
+pub struct NativeUnknown {
+    pub part: String,
+    pub block: Option<String>,
+    pub key: Option<String>,
+    pub name: Option<String>,
+    pub at: Option<f64>,
+}
+
+impl From<&Unknown> for NativeUnknown {
+    fn from(part: &Unknown) -> Self {
+        let mut native = NativeUnknown {
+            part: String::new(),
+            block: None,
+            key: None,
+            name: None,
+            at: None,
+        };
+        match part {
+            Unknown::Block(key) => {
+                native.part = "block".into();
+                native.key = Some(key.clone());
+            }
+            Unknown::Member { block, key } => {
+                native.part = "member".into();
+                native.block = Some(block.clone());
+                native.key = Some(key.clone());
+            }
+            Unknown::Overlay(name) => {
+                native.part = "overlay".into();
+                native.name = Some(name.clone());
+            }
+            Unknown::Declaration { at, name } => {
+                native.part = "declaration".into();
+                native.at = Some(*at as f64);
+                native.name = Some(name.clone());
+            }
+        }
+        native
+    }
+}
+
+pub(crate) fn native_unknown(parts: &UnknownParts) -> Vec<NativeUnknown> {
+    parts.parts().iter().map(NativeUnknown::from).collect()
 }
 
 #[napi(object, object_from_js = false)]

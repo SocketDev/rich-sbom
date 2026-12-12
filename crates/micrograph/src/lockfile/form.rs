@@ -2,6 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::document::NodeProblem;
 use crate::graph::records::Records;
+use crate::graph::unknown::reaching_unknown;
 use crate::lockfile::encoding::{Encoding, Graph, Workspace};
 use crate::spec::{Extension, Param, Spec};
 use crate::util::js::compare_code_units;
@@ -213,13 +214,15 @@ impl LockfileForm {
     }
 
     /// Costs the size of every group's tree, not of the document. Without
-    /// `declared`, which unreached a workspace lists is not checked.
+    /// `declared`, which unreached a workspace lists is not checked. A
+    /// workspace that reaches a record with members the reader does not know
+    /// is not judged: their meaning may change its trees (§9); it is listed apart.
     pub fn breaks(
         &self,
         spec: &Spec,
         records: &Records,
         declared: Option<&Declared>,
-    ) -> Done<Vec<NodeProblem>> {
+    ) -> Done<FormBreaks> {
         let shape = &self.shape;
         let (mut groups, mut dependencies, mut workspaces) = (Vec::new(), Vec::new(), Vec::new());
         for at in 0..records.size as i32 {
@@ -243,15 +246,47 @@ impl LockfileForm {
                 .transpose()?,
             groups: &groups,
         };
+        let reaching = reaching_unknown(spec, records);
+        let (undecided, decided): (Vec<i32>, Vec<i32>) =
+            workspaces.into_iter().partition(|&workspace| {
+                reaching
+                    .as_ref()
+                    .is_some_and(|reaching| reaching[workspace as usize])
+            });
+        let unchecked = undecided
+            .into_iter()
+            .map(|workspace| {
+                NodeProblem::at(
+                    &self.rule,
+                    workspace as usize,
+                    "reaches a record with members this reader does not know",
+                )
+            })
+            .collect();
+        if decided.is_empty() {
+            return Ok(FormBreaks {
+                problems: Vec::new(),
+                unchecked,
+            });
+        }
         let labels = Labels::new(&doc, &dependencies)?;
         let mut problems = Vec::new();
-        for workspace in workspaces {
+        for workspace in decided {
             if let Some(detail) = doc.lockfile_form_break(&labels, workspace) {
                 problems.push(NodeProblem::at(&self.rule, workspace as usize, detail));
             }
         }
-        Ok(problems)
+        Ok(FormBreaks {
+            problems,
+            unchecked,
+        })
     }
+}
+
+/// A form's breaks, and the workspaces it cannot judge.
+pub struct FormBreaks {
+    pub problems: Vec<NodeProblem>,
+    pub unchecked: Vec<NodeProblem>,
 }
 
 struct DeclaredBy {

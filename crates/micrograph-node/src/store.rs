@@ -8,9 +8,13 @@ use napi::bindgen_prelude::{
 use napi::{Env, Task};
 use napi_derive::napi;
 
-use micrograph::{Done, Fail, Numbering, Prefix, Reached, RecordWriter, Spec, Store, StoreMark};
+use micrograph::{
+    Done, Fail, Numbering, Prefix, Reached, RecordWriter, Spec, Store, StoreMark, UnknownParts,
+};
 
-use crate::{NativeEngine, NativeSpec, failed, invalid, locked, thrown};
+use crate::{
+    NativeEngine, NativeSpec, NativeUnknown, failed, invalid, locked, native_unknown, thrown,
+};
 
 pub(crate) struct Held {
     pub(crate) store: Store,
@@ -186,6 +190,12 @@ impl NativeReached {
     pub fn nodes(&self) -> Int32Array {
         Int32Array::new(self.reached.nodes.clone())
     }
+
+    /// What of the document its store loaded it leaves out.
+    #[napi(getter)]
+    pub fn dropped(&self) -> Vec<NativeUnknown> {
+        native_unknown(&self.reached.dropped)
+    }
 }
 
 impl NativeStore {
@@ -292,27 +302,43 @@ impl NativeStore {
         })
     }
 
-    /// A document's JSON text, merged with what the store holds.
-    #[napi(ts_return_type = "Promise<void>")]
-    pub fn add_document(&self, document: Buffer) -> AsyncTask<StoreTask<()>> {
+    /// A document's JSON text, merged with what the store holds; refused
+    /// where it holds node blocks or members the spec does not know, unless
+    /// `drop_unknown`, which gives what it dropped.
+    #[napi(ts_return_type = "Promise<NativeUnknown[]>")]
+    pub fn add_document(
+        &self,
+        document: Buffer,
+        drop_unknown: bool,
+    ) -> AsyncTask<StoreTask<UnknownParts>> {
         let document = document.to_vec();
         let spec = self.spec.clone();
         StoreTask::new(self, move |held| {
-            let records = unwinding(|| Store::read_document(&spec, &document))?;
+            let (records, dropped) =
+                unwinding(|| Store::read_document(&spec, &document, drop_unknown))?;
             match writing(held, |store| Ok(store.add_read(records).err()))? {
                 Some(fail) => Err(thrown(Store::named(&spec, &document, fail))),
-                None => Ok(()),
+                None => Ok(dropped),
             }
         })
     }
 
-    /// What the roots among the first `size` nodes reach.
+    /// What the roots among the first `size` nodes reach; refused where the
+    /// store holds what its spec does not know, unless `drop_unknown`.
     #[napi(ts_return_type = "Promise<NativeReached>")]
-    pub fn reached(&self, size: u32) -> AsyncTask<StoreTask<Arc<Reached>>> {
+    pub fn reached(&self, size: u32, drop_unknown: bool) -> AsyncTask<StoreTask<Arc<Reached>>> {
         StoreTask::new(self, move |held| {
             let prefix = prefix(held, size)?;
-            unwinding(|| prefix.reached()).map(Arc::new)
+            unwinding(|| prefix.reached(drop_unknown)).map(Arc::new)
         })
+    }
+
+    /// What of the document it loaded the spec does not know.
+    #[napi(getter)]
+    pub fn unknown(&self) -> napi::Result<Vec<NativeUnknown>> {
+        let held = locked(&self.held);
+        unbroken(&held)?;
+        Ok(native_unknown(held.store.unknown()))
     }
 
     /// Gives each reached row's node here.
@@ -384,6 +410,7 @@ impl NativeStore {
                 "The numbering numbers another store's nodes".into(),
             ));
         }
+        locked(&self.held).store.refuse_unknown().map_err(thrown)?;
         Ok(NativeRecords {
             held: self.held.clone(),
             numbering: numbering.numbering.clone(),
@@ -409,9 +436,9 @@ impl NativeStore {
                 .ok_or_else(|| thrown(Fail::Error(format!("No node {node}"))))?;
             kinds.push(kind);
             forms.push(form as i32);
+            let declared = spec.kinds[kind as usize].strings.len();
             strings.extend(
-                records
-                    .strings_of(node)
+                records.strings_of(node)[..declared]
                     .iter()
                     .map(|string| string.map_or(0, |symbol| symbol.first_seen() as i32)),
             );
@@ -571,6 +598,13 @@ impl Settled for NativeEngine {
     type Js = NativeEngine;
     fn settled(self) -> NativeEngine {
         self
+    }
+}
+
+impl Settled for UnknownParts {
+    type Js = Vec<NativeUnknown>;
+    fn settled(self) -> Vec<NativeUnknown> {
+        native_unknown(&self)
     }
 }
 

@@ -69,7 +69,7 @@ export async function lockfileEncoding(flags: number, members: readonly Contents
 
 export async function lockfileFormProblems(document: unknown, declared: LockfileDeclared | undefined): Promise<GraphProblem[]> {
   const overlays = declared ? [{ name: declared.name, subject: declared.subject, paths: Int32Array.from(declared.paths.flat()) }] : []
-  return graphExtensionProblems(MICRO_SBOM_SPEC, await graphValueBytes(document), overlays)
+  return (await graphExtensionProblems(MICRO_SBOM_SPEC, await graphValueBytes(document), overlays)).problems
 }
 
 function lists(value: unknown): number[][] {

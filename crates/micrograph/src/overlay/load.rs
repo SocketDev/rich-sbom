@@ -5,6 +5,7 @@ use crate::util::seeded::{HashMap, HashSet};
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::graph::records::Records;
+use crate::graph::unknown::UnknownParts;
 use crate::overlay::chunks::{BEFORE_ALL, ITEM_FLOOR, ITEMS_PER_VALUE, RecordReader, chunk_spot};
 use crate::overlay::declarations::DeclarationMembers;
 use crate::overlay::error::{OverlayError, Read, Refusal, refused};
@@ -587,6 +588,8 @@ pub struct Loaded {
     pub trees: Trees,
     /// Each declaration record's members, by its index in the block.
     pub declarations: Vec<(usize, DeclarationMembers)>,
+    /// The declarations and undeclared records it skipped (E3).
+    pub unknown: UnknownParts,
 }
 
 /// A document's overlays over the nodes `records` numbers as the document
@@ -661,6 +664,7 @@ pub fn load(
         overlays,
         trees,
         declarations: std::mem::take(&mut overlay.members),
+        unknown: overlay.unknown,
     })
 }
 

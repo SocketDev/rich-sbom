@@ -7,7 +7,7 @@ import { MICRO_SBOM_SUBJECT_KINDS } from '../../src/format/micro-sbom.generated.
 import { compileOverlaySet, graphSharedType, graphValueCheck } from '../../src/graph/graph-spec.js'
 import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 import { ATLAS, ATLAS_HOPS, ATLAS_REACH } from './test-atlas-docs.js'
-import { microSBOMSpecAcyclic, microSBOMSpecReadingDirect, microSBOMSpecWithout } from './test-domain.js'
+import { microSBOMSpecAcyclic, microSBOMSpecExtended, microSBOMSpecReadingDirect, microSBOMSpecWithout } from './test-domain.js'
 import { canonicalJson } from '../../src/util/canonical-json.js'
 
 import type { GraphSpec, GraphValueType } from '../../src/graph/graph-spec.js'
@@ -27,6 +27,7 @@ export const CORPUS_SPECS: Readonly<Record<string, () => GraphSpec>> = {
   'micro-sbom-without-reads': () => microSBOMSpecWithout('reads'),
   'micro-sbom-reading-direct': microSBOMSpecReadingDirect,
   'micro-sbom-acyclic': microSBOMSpecAcyclic,
+  'micro-sbom-extended': microSBOMSpecExtended,
   atlas: () => ATLAS,
   'atlas-reach': () => ATLAS_REACH,
   'atlas-with-hops': () => ATLAS_HOPS,

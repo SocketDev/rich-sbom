@@ -361,7 +361,16 @@ impl Records {
             }
             Ok(())
         };
-        match fill() {
+        let filled = fill();
+        if filled.is_ok()
+            && let Some(text) = record.unknown_text()
+        {
+            match self.interner.intern(&text) {
+                Ok(label) => parsed.strings.push(Some(label)),
+                Err(fail) => return Err(Refused::whole(fail)),
+            }
+        }
+        match filled {
             Ok(()) => Ok(parsed),
             Err(fail) => Err(Refused {
                 fail,

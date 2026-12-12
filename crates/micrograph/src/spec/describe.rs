@@ -30,6 +30,7 @@ impl Spec {
                 "blocks": self.rules.blocks,
                 "shared": self.rules.shared,
                 "reachable": self.rules.reachable,
+                "unknown": self.rules.unknown,
             },
             "kinds": self.kinds.iter().map(|kind| json!({
                 "index": kind.index,

@@ -219,8 +219,10 @@ describe('Chunked and shared values', () => {
     const composed = await composeMicroSBOMOverlays(
       REGISTRY,
       identity,
-      await MicroSBOMOverlays.load(doc, identity, REGISTRY),
-      await MicroSBOMOverlays.load(doc, identity, REGISTRY),
+      [
+        await MicroSBOMOverlays.load(doc, identity, REGISTRY),
+        await MicroSBOMOverlays.load(doc, identity, REGISTRY),
+      ],
     )
     expect(text(await composed.document())).toBe(text(doc))
   })
@@ -266,8 +268,10 @@ describe('Chunked and shared values', () => {
     const composed = await composeMicroSBOMOverlays(
       REGISTRY,
       identity,
-      await MicroSBOMOverlays.load(first, identity, REGISTRY),
-      await MicroSBOMOverlays.load(await alone(two), identity, REGISTRY),
+      [
+        await MicroSBOMOverlays.load(first, identity, REGISTRY),
+        await MicroSBOMOverlays.load(await alone(two), identity, REGISTRY),
+      ],
     )
     expect(text(await composed.document())).toBe(expected)
   })
