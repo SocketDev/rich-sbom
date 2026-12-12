@@ -1,6 +1,6 @@
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 import { MICRO_SBOM_SPEC, isObject, isPosition } from '../format/document.js'
-import { addUnknownParts, graphUnknownRefusal, refuseGraphText } from '../graph/graph-builder.js'
+import { TextChunks, addUnknownParts, graphUnknownRefusal, refuseGraphText } from '../graph/graph-builder.js'
 import { graphLayout } from '../graph/graph-layout.js'
 import { rebindGraphOverlays } from '../graph/graph-rebind.js'
 import {
@@ -1563,11 +1563,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
 
   /** The store's micrograph text, in pieces of `size` UTF-16 code units, none ending inside a surrogate pair. */
   async *chunks(size = 1 << 16): AsyncGenerator<string> {
-    if (!Number.isInteger(size) || size < 2) {
-      throw new RangeError(
-        `Pieces of ${size} code units: a size is an integer of at least 2, to hold a surrogate pair`,
-      )
-    }
+    const pieces = new TextChunks(size)
     this.refuseUnknown()
     const text = await this.store.serially(() => {
       this.holdLoaded()
@@ -1575,15 +1571,17 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     }).catch((error: unknown) => {
       throw graphOverlayEngineError(error)
     })
-    const units = Math.min(size, 0xffffffff)
+    // Each read from the engine is a round trip, so small pieces are cut from large reads.
+    const units = Math.min(Math.max(size, 1 << 16), 0xffffffff)
     for (;;) {
-      const piece = await text.next(units).catch((error: unknown) => {
+      const read = await text.next(units).catch((error: unknown) => {
         throw graphOverlayEngineError(error)
       })
-      if (piece === null) {
+      if (read === null) {
+        yield* pieces.end()
         return
       }
-      yield piece
+      yield* pieces.write(read)
     }
   }
 
