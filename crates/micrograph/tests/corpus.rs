@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use micrograph::encode::Handles;
 use micrograph::{
-    Engine, Fail, HeapBytes, Held, HostMarks, LIMITS, Limits, LoadOptions, Meter, Node,
+    Builder, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS, Limits, LoadOptions, Meter, Node,
     OverlayValues, Overlays, ParamValue, Params, Problem, RUN_CHUNK_BYTES, Records, Refusal,
     Registry, RunOptions, Spec, Store, ValueId, compile, core_problems, document_overlays,
     load_overlays, validate, write_loaded,
@@ -736,52 +736,62 @@ struct StoreCase {
     expected: Value,
 }
 
-// A batch's rows as `Store::commit` takes them; a target in the batch is its
-// ref, one of an earlier batch the node that row gave.
-fn store_rows(
+// A batch as `Store::commit` takes it; a target in the batch is its ref, one
+// of an earlier batch the node that input gave.
+fn store_inputs(
     spec: &Spec,
     inputs: &[Map<String, Value>],
     first: usize,
     nodes: &[i32],
 ) -> (Vec<i32>, Vec<u16>) {
-    let (mut rows, mut units) = (Vec::new(), Vec::new());
+    let (mut wire, mut units) = (Vec::new(), Vec::new());
     for input in inputs {
         let name = text(&input[&spec.input_type_member]);
         let kind = &spec.kinds[spec.kind_named(name).expect("a kind")];
-        let has = |member: &str| input.get(member).is_some_and(|value| !value.is_null());
-        let is_true = |member: &str| input.get(member) == Some(&Value::Bool(true));
-        let form = kind.form_of(has, is_true).expect("a form");
-        rows.extend([kind.index as i32, form.index as i32]);
+        wire.push(kind.index as i32);
         for field in &kind.strings {
             match input.get(&field.name).and_then(Value::as_str) {
                 Some(value) => {
                     let encoded: Vec<u16> = value.encode_utf16().collect();
-                    rows.push(encoded.len() as i32);
+                    wire.push(encoded.len() as i32);
                     units.extend(encoded);
                 }
-                None => rows.push(-1),
+                None => wire.push(Builder::ABSENT),
             }
         }
-        for slot in &form.slots {
-            let targets: Vec<usize> = match input.get(&slot.name) {
+        for member in &kind.input_members {
+            let targets: Vec<usize> = match input.get(member) {
+                None | Some(Value::Null) => {
+                    wire.push(Builder::ABSENT);
+                    continue;
+                }
+                Some(Value::Bool(true)) => {
+                    wire.push(Builder::TRUE);
+                    continue;
+                }
                 Some(Value::Array(entries)) => entries
                     .iter()
-                    .map(|entry| entry.as_u64().expect("a row") as usize)
+                    .map(|entry| entry.as_u64().expect("an input") as usize)
                     .collect(),
-                Some(value) => vec![value.as_u64().expect("a row") as usize],
-                None => Vec::new(),
+                Some(value) => match value.as_u64() {
+                    Some(target) => vec![target as usize],
+                    None => {
+                        wire.push(Builder::OTHER);
+                        continue;
+                    }
+                },
             };
-            rows.push(targets.len() as i32);
-            rows.extend(targets.into_iter().map(|row| {
-                if row >= first {
-                    !((row - first) as i32)
+            wire.push(targets.len() as i32);
+            wire.extend(targets.into_iter().map(|at| {
+                if at >= first {
+                    !((at - first) as i32)
                 } else {
-                    nodes[row]
+                    nodes[at]
                 }
             }));
         }
     }
-    (rows, units)
+    (wire, units)
 }
 
 fn made(spec: &Arc<Spec>, steps: &StoreSteps) -> Result<Store, Fail> {
@@ -794,8 +804,8 @@ fn made(spec: &Arc<Spec>, steps: &StoreSteps) -> Result<Store, Fail> {
     }
     let mut nodes = Vec::new();
     for inputs in &steps.batches {
-        let (rows, units) = store_rows(spec, inputs, nodes.len(), &nodes);
-        nodes.extend(store.commit(&rows, &units)?);
+        let (wire, units) = store_inputs(spec, inputs, nodes.len(), &nodes);
+        nodes.extend(store.commit(&wire, &units)?);
     }
     Ok(store)
 }
@@ -1078,9 +1088,9 @@ fn write_corpus() {
                     node
                 })
                 .collect();
-            let (rows, units) = store_rows(&spec, &inputs, 0, &[]);
+            let (wire, units) = store_inputs(&spec, &inputs, 0, &[]);
             let mut store = Store::new(spec.clone());
-            let nodes = store.commit(&rows, &units).map_err(unexpected)?;
+            let nodes = store.commit(&wire, &units).map_err(unexpected)?;
             let registry = corpus_registry(text(&case["registry"]));
             let mut held = Held::new(&registry, built_ins())?;
             for value in input["values"].as_array().expect("values are a list") {

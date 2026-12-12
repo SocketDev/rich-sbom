@@ -160,18 +160,18 @@ impl Store {
             .map(|id| self.resolve(crate::util::interner::Symbol::from_first_seen(id as u32)))
     }
 
-    /// A row as `Builder::commit` takes it, naming only stored nodes.
-    pub fn add(&mut self, row: &[i32], text: &[u16]) -> Done<i32> {
+    /// An input as `Builder::commit` takes it, naming only stored nodes.
+    pub fn add(&mut self, input: &[i32], text: &[u16]) -> Done<i32> {
         let size = self.size();
-        let node = self.builder.add(row, text)?;
+        let node = self.builder.add(input, text)?;
         self.changed_since(size);
         Ok(node)
     }
 
-    /// Rows as `Builder::commit` takes them.
-    pub fn commit(&mut self, rows: &[i32], text: &[u16]) -> Done<Vec<i32>> {
+    /// Inputs as `Builder::commit` takes them.
+    pub fn commit(&mut self, inputs: &[i32], text: &[u16]) -> Done<Vec<i32>> {
         let size = self.size();
-        let nodes = self.builder.commit(rows, text)?;
+        let nodes = self.builder.commit(inputs, text)?;
         self.changed_since(size);
         Ok(nodes)
     }

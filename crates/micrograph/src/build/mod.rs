@@ -9,7 +9,7 @@ use rustc_hash::FxHashSet;
 use crate::graph::layout::Layout;
 use crate::graph::nodes::{Alike, copy_rows, list_break, node_breaks, same_rows, slots_of};
 use crate::graph::records::{Records, read_records};
-use crate::spec::{Arity, Form, Kind, Slot, Spec};
+use crate::spec::{Arity, Slot, Spec};
 use crate::util::interner::Symbol;
 use crate::work::{Done, Fail, error};
 
@@ -54,6 +54,11 @@ pub(crate) struct Mark {
 }
 
 impl Builder {
+    /// The codes of an input's members that are no string or list.
+    pub const ABSENT: i32 = -1;
+    pub const TRUE: i32 = -2;
+    pub const OTHER: i32 = -3;
+
     pub fn new(spec: Arc<Spec>) -> Self {
         Builder {
             spec,
@@ -168,19 +173,6 @@ impl Builder {
                 }
             }
         })
-    }
-
-    fn shape(&self, kind: i32, form: i32) -> Done<(&Kind, &Form)> {
-        let Some(declared) = self.spec.kind(kind) else {
-            return error(format!("No {} kind {kind}", self.spec.name));
-        };
-        let found = usize::try_from(form)
-            .ok()
-            .and_then(|form| declared.forms.get(form));
-        let Some(found) = found else {
-            return error(format!("No form {form} of kind {kind}"));
-        };
-        Ok((declared, found))
     }
 
     fn check_target(&self, from: &str, slot: &Slot, target: i32, size: i32) -> Done<()> {

@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use std::sync::Arc;
 
+use crate::build::Builder;
 use crate::lockfile::encoding::Graph;
 use crate::lockfile::form::{LockfileForm, bind_extensions};
 use crate::lockfile::roles::Roles;
@@ -114,14 +115,21 @@ fn kind(store: &Store, name: &str) -> i32 {
 }
 
 fn package(store: &mut Store, id: &str) -> i32 {
-    let row = [kind(store, "package"), 0, id.encode_utf16().count() as i32];
+    let input = [kind(store, "package"), id.encode_utf16().count() as i32];
     let text: Vec<u16> = id.encode_utf16().collect();
-    store.add(&row, &text).expect("a package")
+    store.add(&input, &text).expect("a package")
 }
 
 fn producer(store: &mut Store, workspace: i32) -> i32 {
-    let row = [kind(store, "producer"), 0, 1, -1, -1, 1, workspace];
-    store.add(&row, &[u16::from(b't')]).expect("a producer")
+    let input = [
+        kind(store, "producer"),
+        1,
+        Builder::ABSENT,
+        Builder::ABSENT,
+        1,
+        workspace,
+    ];
+    store.add(&input, &[u16::from(b't')]).expect("a producer")
 }
 
 fn group(name: &str, flags: u32, direct: Vec<u32>) -> GroupInput {

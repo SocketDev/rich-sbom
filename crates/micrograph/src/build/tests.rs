@@ -5,6 +5,10 @@ use crate::spec::Spec;
 use crate::testing::ROUTES;
 use crate::work::Fail;
 
+const ABSENT: i32 = Builder::ABSENT;
+const TRUE: i32 = Builder::TRUE;
+const OTHER: i32 = Builder::OTHER;
+
 const STOP: usize = 0;
 const DETOUR: usize = 1;
 const ROUTE: usize = 2;
@@ -43,15 +47,17 @@ fn units(text: &str) -> Vec<u16> {
 fn message(fail: Fail) -> String {
     match fail {
         Fail::Error(message) | Fail::Record { message, .. } => message,
+        Fail::Type(message) => format!("type: {message}"),
         _ => String::from("another failure"),
     }
 }
 
+// Each routes kind has one form, no flags and no strings, so its members are its slots.
 fn wire(rows: &[Row]) -> Vec<i32> {
     let mut wire = Vec::new();
     for row in rows {
-        assert!(row.strings.is_empty());
-        wire.extend([row.kind as i32, row.form as i32]);
+        assert!(row.strings.is_empty() && row.form == 0);
+        wire.push(row.kind as i32);
         for list in &row.lists {
             wire.push(list.len() as i32);
             wire.extend(list);
@@ -100,7 +106,10 @@ fn refuses_targets_of_no_node_or_another_kind() {
         strings: vec![],
         lists: vec![vec![end], vec![]],
     };
-    assert_eq!(refused(&mut builder, detour), "detour has no take");
+    assert_eq!(
+        refused(&mut builder, detour),
+        "R3: detour input 0 has no take"
+    );
     assert_eq!(builder.size(), 2);
 }
 
@@ -158,7 +167,7 @@ fn reads_rows_with_their_strings_in_utf16_units() {
     let text: Vec<u16> = codes.concat().encode_utf16().collect();
     let rows: Vec<i32> = codes
         .iter()
-        .flat_map(|code| [0, 0, code.encode_utf16().count() as i32])
+        .flat_map(|code| [0, code.encode_utf16().count() as i32])
         .collect();
     let nodes = builder.commit(&rows, &text).expect("nodes");
     assert_eq!(nodes[1], nodes[4]);
@@ -169,55 +178,126 @@ fn reads_rows_with_their_strings_in_utf16_units() {
     }
 }
 
+const PLACE: i32 = 0;
+const ATLAS_STOP: i32 = 1;
+
+fn list(targets: &[i32]) -> Vec<i32> {
+    if targets.is_empty() {
+        return vec![ABSENT];
+    }
+    [&[targets.len() as i32], targets].concat()
+}
+
+// An atlas stop's members: unmapped, place, next, region.
+fn atlas_stop(unmapped: i32, place: &[i32], next: &[i32], region: &[i32]) -> Vec<i32> {
+    [
+        vec![ATLAS_STOP, unmapped],
+        list(place),
+        list(next),
+        list(region),
+    ]
+    .concat()
+}
+
+fn visit(place: i32, next: &[i32]) -> Vec<i32> {
+    atlas_stop(ABSENT, &[place], next, &[])
+}
+
 #[test]
-fn refuses_rows_their_form_or_text_does_not_hold() {
+fn takes_the_form_an_inputs_members_choose() {
     let mut builder = atlas_builder();
-    let place = builder.commit(&[0, 0, 1], &[65]).expect("a place")[0];
-    let mut refused =
-        |rows: &[i32], text: &[u16]| message(builder.commit(rows, text).expect_err("a refusal"));
+    let [place, region] = builder
+        .commit(
+            &[[PLACE, 1].as_slice(), &[4, 1, ABSENT]].concat(),
+            &units("PR"),
+        )
+        .expect("nodes")[..]
+    else {
+        panic!("two nodes");
+    };
+    let stops = [
+        atlas_stop(ABSENT, &[place], &[], &[]),
+        atlas_stop(ABSENT, &[], &[!0], &[region]),
+        atlas_stop(TRUE, &[place], &[], &[]),
+    ]
+    .concat();
+    let nodes = builder.commit(&stops, &[]).expect("stops");
+    let forms: Vec<Option<usize>> = nodes
+        .iter()
+        .map(|&node| builder.records().form_of(node))
+        .collect();
+    assert_eq!(forms, [Some(0), Some(1), Some(2)]);
+}
+
+#[test]
+fn refuses_inputs_their_form_or_text_does_not_hold() {
+    let mut builder = atlas_builder();
+    let place = builder.commit(&[PLACE, 1], &[65]).expect("a place")[0];
+    let mut refused = |inputs: &[i32], text: &[u16]| {
+        message(builder.commit(inputs, text).expect_err("a refusal"))
+    };
     let earth: Vec<u16> = "\u{1F30D}".encode_utf16().collect();
-    assert_eq!(refused(&[0, 0], &[]), "The rows end inside a row");
+    assert_eq!(refused(&[PLACE], &[]), "The inputs end inside an input");
     assert_eq!(
-        refused(&[0, 0, 2], &[65]),
-        "The text does not hold the rows' strings"
+        refused(&[ATLAS_STOP, ABSENT, 2, place], &[]),
+        "The inputs end inside an input"
     );
     assert_eq!(
-        refused(&[0, 0, 1], &[65, 66]),
-        "The text does not hold the rows' strings"
-    );
-    assert_eq!(refused(&[0, 0, -2], &[]), "A string has length -2");
-    assert_eq!(refused(&[0, 0, -1], &[]), "place has no code");
-    assert_eq!(refused(&[1, 0, -1], &[]), "A list has length -1");
-    assert_eq!(
-        refused(&[1, 2, 1, place, 1, place], &[]),
-        "unmapped stop has no next"
+        refused(&[PLACE, 2], &[65]),
+        "The text does not hold the inputs' strings"
     );
     assert_eq!(
-        refused(&[0, 0, 1], &earth[..1]),
-        "A string that has a lone surrogate is not I-JSON"
+        refused(&[PLACE, 1], &[65, 66]),
+        "The text does not hold the inputs' strings"
+    );
+    assert_eq!(refused(&[PLACE, -2], &[]), "A string has length -2");
+    assert_eq!(
+        refused(&[PLACE, OTHER], &[]),
+        "A3: place input 0 has no code"
     );
     assert_eq!(
-        refused(&[0, 0, 1], &[0xFFFF]),
-        "A string that has noncharacter U+FFFF is not I-JSON"
+        refused(&[PLACE, ABSENT], &[]),
+        "A3: place input 0 has no code"
     );
-    assert_eq!(refused(&[9, 0], &[]), "No atlas kind 9");
+    assert_eq!(refused(&[ATLAS_STOP, -4], &[]), "A member has code -4");
+    assert_eq!(
+        refused(&atlas_stop(ABSENT, &[place], &[], &[place]), &[]),
+        "A4: stop input 0 names exactly one of place and region"
+    );
+    assert_eq!(
+        refused(&atlas_stop(OTHER, &[place], &[], &[]), &[]),
+        "A4: stop input 0 has unmapped other than true"
+    );
+    assert_eq!(
+        refused(&[ATLAS_STOP, ABSENT, TRUE, ABSENT, ABSENT], &[]),
+        "A3: stop input 0 has no place"
+    );
+    assert_eq!(
+        refused(&[PLACE, 1], &earth[..1]),
+        "type: A string that has a lone surrogate is not I-JSON"
+    );
+    assert_eq!(
+        refused(&[PLACE, 1], &[0xFFFF]),
+        "type: A string that has noncharacter U+FFFF is not I-JSON"
+    );
+    assert_eq!(refused(&[9], &[]), "No atlas kind 9");
 }
 
 #[test]
 fn leaves_the_store_as_it_was_when_a_root_is_refused() {
     let mut builder = atlas_builder();
-    let place = builder.commit(&[0, 0, 1], &units("P")).expect("a place")[0];
+    let place = builder.commit(&[PLACE, 1], &units("P")).expect("a place")[0];
     let strings = builder.rows.string_count();
     let ring = [
-        [0, 0, 1].as_slice(),
-        &[1, 0, 1, !0, 1, !2],
-        &[1, 0, 1, !0, 1, !1],
-        &[3, 0, 1, 1, !1, 0],
-        &[4, 0, 1, 1, !3],
-        &[5, 0, 1, 1, !4],
+        vec![PLACE, 1],
+        visit(!0, &[!2]),
+        visit(!0, &[!1]),
+        vec![3, 1, 1, !1, 0],
+        vec![4, 1, 1, !3],
+        vec![5, 1, 1, !4],
     ]
     .concat();
-    let refused = [ring.as_slice(), &[5, 0, 1, 0]].concat();
+    let refused = [ring.as_slice(), &[5, 1, 0]].concat();
     assert_eq!(
         message(
             builder
@@ -230,11 +310,11 @@ fn leaves_the_store_as_it_was_when_a_root_is_refused() {
     assert_eq!(builder.rows.string_count(), strings);
     assert_eq!(builder.records().symbol_of("Q"), None);
     assert_eq!(
-        builder.commit(&[0, 0, 1], &units("P")).expect("a place"),
+        builder.commit(&[PLACE, 1], &units("P")).expect("a place"),
         [place]
     );
     let mut fresh = atlas_builder();
-    fresh.commit(&[0, 0, 1], &units("P")).expect("a place");
+    fresh.commit(&[PLACE, 1], &units("P")).expect("a place");
     let nodes = builder.commit(&ring, &units("QLRM")).expect("nodes");
     assert_eq!(nodes, fresh.commit(&ring, &units("QLRM")).expect("nodes"));
     assert_eq!(builder.size(), fresh.size());
@@ -244,18 +324,18 @@ fn leaves_the_store_as_it_was_when_a_root_is_refused() {
 #[test]
 fn reuses_the_nodes_of_a_refused_cycle_as_a_fresh_store_would() {
     let refused = [
-        [0, 0, 1].as_slice(),
-        &[1, 0, 1, !0, 1, !2],
-        &[1, 0, 1, !0, 1, !1],
-        &[5, 0, 1, 0],
+        vec![PLACE, 1],
+        visit(!0, &[!2]),
+        visit(!0, &[!1]),
+        vec![5, 1, 0],
     ]
     .concat();
-    let fill = [0, 0, 1, 1, 2, 1, !0, 0];
+    let fill = [vec![PLACE, 1], atlas_stop(TRUE, &[!0], &[], &[])].concat();
     let run = |builder: &mut Builder| {
         let [place, stop] = builder.commit(&fill, &units("F")).expect("nodes")[..] else {
             panic!("two nodes");
         };
-        let ring = [1, 0, 1, place, 2, !1, stop, 1, 0, 1, place, 1, !0];
+        let ring = [visit(place, &[!1, stop]), visit(place, &[!0])].concat();
         let nodes = builder.commit(&ring, &[]).expect("nodes");
         (place, stop, nodes, builder.size())
     };
@@ -268,33 +348,33 @@ fn reuses_the_nodes_of_a_refused_cycle_as_a_fresh_store_would() {
 
 fn detoured(on_cycle: bool, detours: &[i32]) -> (Vec<i32>, Vec<u16>) {
     let start = if on_cycle { !5 } else { !1 };
-    let mut rows = [
-        [0, 0, 1].as_slice(),
-        &[1, 0, 1, !0, 0],
-        &[1, 0, 1, !0, 1, !1],
-        &[2, 0, 1, !1, 1, !2],
-        &[3, 0, 1, 1, start, detours.len() as i32],
-        detours,
+    let mut inputs = [
+        vec![PLACE, 1],
+        visit(!0, &[]),
+        visit(!0, &[!1]),
+        vec![2, 1, !1, 1, !2],
+        vec![3, 1, 1, start, detours.len() as i32],
+        detours.to_vec(),
     ]
     .concat();
     let mut text = String::from("PL");
     if on_cycle {
-        rows.extend([1, 1, 1, !6, 0]);
-        rows.extend([4, 0, 1, 1, !4]);
+        inputs.extend(atlas_stop(ABSENT, &[], &[], &[!6]));
+        inputs.extend([4, 1, 1, !4]);
         text.push('R');
     }
-    (rows, units(&text))
+    (inputs, units(&text))
 }
 
 #[test]
 fn reads_repeated_targets_once_on_and_off_cycles() {
     for on_cycle in [false, true] {
-        let (rows, text) = detoured(on_cycle, &[!3]);
+        let (inputs, text) = detoured(on_cycle, &[!3]);
         let mut once = atlas_builder();
-        let expected = once.commit(&rows, &text).expect("nodes");
-        let (rows, text) = detoured(on_cycle, &[!3, !3]);
+        let expected = once.commit(&inputs, &text).expect("nodes");
+        let (inputs, text) = detoured(on_cycle, &[!3, !3]);
         let mut builder = atlas_builder();
-        let nodes = builder.commit(&rows, &text).expect("nodes");
+        let nodes = builder.commit(&inputs, &text).expect("nodes");
         assert_eq!(nodes, expected);
         assert_eq!(builder.size(), once.size());
         assert_eq!(builder.records().list(nodes[4], 1), [nodes[3]]);

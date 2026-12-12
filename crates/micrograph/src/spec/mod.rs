@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::VecDeque;
 
-use crate::work::{Done, Rule, error, query_error};
+use crate::work::{Done, Fail, Rule, error, query_error};
 
 mod compile;
 mod describe;
@@ -96,6 +96,11 @@ pub struct Kind {
     pub forms: Vec<Form>,
     pub default_form: usize,
     pub discriminators: Vec<String>,
+    /// The members a builder input gives after its strings: its flags, then
+    /// its forms' slots, each name once.
+    pub input_members: Vec<String>,
+    /// Each form's slots by their place in `input_members`.
+    pub slot_members: Vec<Vec<usize>>,
     /// Whether a cycle of kinds passes through it.
     pub cyclic: bool,
 }
@@ -595,6 +600,21 @@ impl Kind {
             }
         }
         None
+    }
+
+    /// The form a record's members choose, or its refusal under `rule`, which
+    /// names it as `subject`.
+    pub fn form_or_refusal(
+        &self,
+        rule: &str,
+        subject: impl std::fmt::Display,
+        has: impl Fn(&str) -> bool + Copy,
+        is_true: impl Fn(&str) -> bool + Copy,
+    ) -> Done<&Form> {
+        self.form_of(has, is_true).ok_or_else(|| Fail::Record {
+            rule: rule.to_string(),
+            message: format!("{rule}: {subject} {}", self.form_failure(has, is_true)),
+        })
     }
 
     /// Why a record of this kind has none of its forms, as `graphFormFailure` says.

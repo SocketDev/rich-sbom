@@ -1,31 +1,34 @@
 use rustc_hash::FxHashMap;
 
+use std::fmt;
+
 use super::{Builder, Mark, Row, cycle, row_hash, row_of, slots_of};
 use crate::graph::records::Records;
-use crate::spec::{Arity, Form, Kind, Slot};
+use crate::spec::{Arity, Form, Slot};
 use crate::util::i_json::i_json_utf16;
 use crate::util::lists::{Lists, for_each_strongly_connected};
 use crate::work::{Done, Fail, error};
 
 impl Builder {
-    /// Adds rows that name stored nodes or each other, `!at` for row `at`, and
-    /// gives each row's node. Each row is its kind and form, each of its kind's
-    /// strings by its length in UTF-16 code units of `text` or -1 for none,
-    /// then each of its form's lists by length and targets, which may repeat.
-    /// A refused batch leaves the store as it was.
-    pub fn commit(&mut self, rows: &[i32], text: &[u16]) -> Done<Vec<i32>> {
+    /// Adds inputs that name stored nodes or each other, `!at` for input `at`,
+    /// and gives each input's node. Each input is its kind, each of its kind's
+    /// strings by its length in UTF-16 code units of `text`, `ABSENT` or
+    /// `OTHER`, then each of its kind's `input_members` as a list by length
+    /// and targets, which may repeat, `ABSENT`, `TRUE` or `OTHER`. The members
+    /// choose the form. A refused batch leaves the store as it was.
+    pub fn commit(&mut self, inputs: &[i32], text: &[u16]) -> Done<Vec<i32>> {
         self.atomically(|builder| {
-            let batch = builder.decode(rows, text, true)?;
+            let batch = builder.decode(inputs, text, true)?;
             builder.commit_rows(&batch)
         })
     }
 
-    /// One row, as `commit` takes it, that names only stored nodes.
-    pub fn add(&mut self, row: &[i32], text: &[u16]) -> Done<i32> {
+    /// One input, as `commit` takes it, that names only stored nodes.
+    pub fn add(&mut self, input: &[i32], text: &[u16]) -> Done<i32> {
         self.atomically(|builder| {
-            let batch = builder.decode(row, text, false)?;
+            let batch = builder.decode(input, text, false)?;
             if batch.size != 1 {
-                return error("An add takes one row");
+                return error("An add takes one input");
             }
             Ok(builder.commit_rows(&batch)?[0])
         })
@@ -111,31 +114,43 @@ impl Builder {
         }
     }
 
-    fn decode(&mut self, rows: &[i32], text: &[u16], refs: bool) -> Done<Records> {
-        let short = || Fail::Error("The rows end inside a row".into());
+    fn decode(&mut self, inputs: &[i32], text: &[u16], refs: bool) -> Done<Records> {
+        let short = || Fail::Error("The inputs end inside an input".into());
         let next = |at: &mut usize| {
-            let value = rows.get(*at).copied().ok_or_else(short);
+            let value = inputs.get(*at).copied().ok_or_else(short);
             *at += 1;
             value
         };
+        let spec = self.spec.clone();
         let mut batch = Records::default();
         let (mut at, mut unit) = (0, 0);
         let mut decoded = String::new();
         let mut symbols = Vec::new();
+        let mut codes = Vec::new();
         let mut bounds = Vec::new();
-        while at < rows.len() {
-            let (kind, form) = (next(&mut at)?, next(&mut at)?);
-            let (declared, found) = self.shape(kind, form)?;
-            let (declared, found) = (declared.index, found.index);
+        let member_refusal = |message: String| Fail::Record {
+            rule: spec.rules.member.clone(),
+            message: format!("{}: {message}", spec.rules.member),
+        };
+        for input in 0.. {
+            if at == inputs.len() {
+                break;
+            }
+            let index = next(&mut at)?;
+            let Some(kind) = spec.kind(index) else {
+                return error(format!("No {} kind {index}", spec.name));
+            };
+            let subject = Subject {
+                kind: &kind.name,
+                input: refs.then_some(input),
+            };
             symbols.clear();
-            for field in 0..self.spec.kinds[declared].strings.len() {
+            for field in &kind.strings {
                 let length = next(&mut at)?;
-                if length == -1 {
-                    let kind = &self.spec.kinds[declared];
-                    if !kind.strings[field].optional {
-                        let name = &kind.strings[field].name;
-                        return error(format!("{} has no {name}", kind.name));
-                    }
+                if length == Builder::OTHER || (length == Builder::ABSENT && !field.optional) {
+                    return Err(member_refusal(format!("{subject} has no {}", field.name)));
+                }
+                if length == Builder::ABSENT {
                     symbols.push(None);
                     continue;
                 }
@@ -143,48 +158,88 @@ impl Builder {
                     return error(format!("A string has length {length}"));
                 };
                 let Some(units) = text.get(unit..unit + length) else {
-                    return error("The text does not hold the rows' strings");
+                    return error("The text does not hold the inputs' strings");
                 };
                 unit += length;
-                i_json_utf16(units, &mut decoded)?;
+                i_json_utf16(units, &mut decoded).map_err(|fail| match fail {
+                    Fail::Error(message) => Fail::Type(message),
+                    fail => fail,
+                })?;
                 symbols.push(Some(self.intern(&decoded)?));
             }
-            bounds.clear();
-            let kind = &self.spec.kinds[declared];
-            let form = &kind.forms[found];
-            for slot in &form.slots {
-                let length = next(&mut at)?;
-                let Ok(length) = usize::try_from(length) else {
-                    return error(format!("A list has length {length}"));
-                };
-                if length > rows.len() - at {
+            codes.clear();
+            for _ in &kind.input_members {
+                let code = next(&mut at)?;
+                if code < Builder::OTHER {
+                    return error(format!("A member has code {code}"));
+                }
+                let length = usize::try_from(code).unwrap_or(0);
+                if length > inputs.len() - at {
                     return Err(short());
                 }
-                let named = &kind.name;
-                if !refs
-                    && let Some(&target) = rows[at..at + length].iter().find(|&&target| target < 0)
-                {
-                    return error(format!("{named} {} names no node {target}", slot.name));
-                }
-                if let Some(refused) = list_refusal(kind, form, slot, length) {
-                    return error(refused);
-                }
-                bounds.push(at..at + length);
+                codes.push((code, at..at + length));
                 at += length;
             }
-            let lists = bounds.iter().map(|range| &rows[range.clone()]);
-            batch.push_row(declared, found, &symbols, lists);
+            let code = |name: &str| {
+                let member = kind
+                    .input_members
+                    .iter()
+                    .position(|member| member == name)?;
+                Some(codes[member].0)
+            };
+            let has = |name: &str| code(name).is_some_and(|code| code != Builder::ABSENT);
+            let is_true = |name: &str| code(name) == Some(Builder::TRUE);
+            let form = kind.form_or_refusal(&spec.rules.form, subject, has, is_true)?;
+            bounds.clear();
+            for (slot, &member) in form.slots.iter().zip(&kind.slot_members[form.index]) {
+                let (code, list) = &codes[member];
+                if *code == Builder::TRUE || *code == Builder::OTHER {
+                    return Err(member_refusal(format!("{subject} has no {}", slot.name)));
+                }
+                if !refs
+                    && let Some(&target) = inputs[list.clone()].iter().find(|&&target| target < 0)
+                {
+                    return error(format!("{subject} {} names no node {target}", slot.name));
+                }
+                if let Some(refused) = list_refusal(subject, form, slot, list.len()) {
+                    return Err(member_refusal(refused));
+                }
+                bounds.push(list.clone());
+            }
+            let lists = bounds.iter().map(|range| &inputs[range.clone()]);
+            batch.push_row(kind.index, form.index, &symbols, lists);
         }
         if unit != text.len() {
-            return error("The text does not hold the rows' strings");
+            return error("The text does not hold the inputs' strings");
         }
         Ok(batch)
     }
 }
 
+// A builder input by its kind, and by its place in a batch.
+#[derive(Clone, Copy)]
+struct Subject<'a> {
+    kind: &'a str,
+    input: Option<usize>,
+}
+
+impl fmt::Display for Subject<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.input {
+            Some(input) => write!(f, "{} input {input}", self.kind),
+            None => f.write_str(self.kind),
+        }
+    }
+}
+
 /// Why a row of `form` refuses `length` targets in `slot`, if it does.
-pub(crate) fn list_refusal(kind: &Kind, form: &Form, slot: &Slot, length: usize) -> Option<String> {
-    let (named, member) = (&kind.name, &slot.name);
+pub(crate) fn list_refusal(
+    named: impl fmt::Display,
+    form: &Form,
+    slot: &Slot,
+    length: usize,
+) -> Option<String> {
+    let member = &slot.name;
     match (form.allowed.contains(member), slot.arity) {
         (false, _) if length > 0 => Some(format!("{} {named} has no {member}", form.name)),
         (true, Arity::One) if length != 1 => Some(format!("{named} has no {member}")),

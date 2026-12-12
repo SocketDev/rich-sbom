@@ -58,6 +58,7 @@ pub(crate) fn thrown(fail: Fail) -> Error {
             Error::new(Status::GenericFailure, format!("record:{rule}\n{message}"))
         }
         Fail::Text(message) => Error::new(Status::GenericFailure, format!("text:\n{message}")),
+        Fail::Type(message) => Error::new(Status::GenericFailure, format!("type:\n{message}")),
         Fail::Budget { message, .. }
         | Fail::Steps(message)
         | Fail::Unanswerable(message)

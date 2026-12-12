@@ -1,13 +1,12 @@
-import { refuseNonIJsonString } from '../util/canonical-json.js'
 import { engine } from '../engine/engine.js'
 import { GraphRecordError, GraphTextError, engineError } from './graph-errors.js'
-import { graphFormFailure, graphFormOf, graphKindAt } from './graph-spec.js'
+import { graphKindAt } from './graph-spec.js'
 import { graphBlockKeys } from './graph-layout.js'
 import { graphRecordReader } from './graph-records.js'
 import { iJsonBreak } from '../util/i-json.js'
 import { IntColumn } from '../util/int-column.js'
 
-import type { GraphForm, GraphKind, GraphSlot, GraphSpec } from './graph-spec.js'
+import type { GraphForm, GraphKind, GraphSpec } from './graph-spec.js'
 import type { GraphWrittenRecord } from './graph-layout.js'
 import type { GraphRecordReader } from './graph-records.js'
 import type { NativeEngine, NativeMark, NativeNumbering, NativeReached, NativeStore } from '../query/graph-query-native.js'
@@ -70,16 +69,6 @@ export function graphBuilderSpec(spec: GraphSpec): GraphBuilderSpec<string, Grap
     },
     refuse: (rule, message) => new GraphRecordError(rule, message),
   }
-}
-
-export function graphInputForm(spec: GraphSpec, kind: GraphKind, fields: GraphBuilderInput): GraphForm {
-  const has = (member: string) => fields[member] !== undefined
-  const isTrue = (member: string) => fields[member] === true
-  const form = graphFormOf(kind, has, isTrue)
-  if (!form) {
-    throw new Error(`${spec.rules.form}: a ${kind.name} ${graphFormFailure(kind, has, isTrue)}`)
-  }
-  return form
 }
 
 export function graphInputKind(spec: GraphSpec, fields: GraphBuilderInput): GraphKind {
@@ -188,41 +177,57 @@ function graphDocumentBytes(doc: unknown): Promise<Uint8Array> {
   return doc instanceof Uint8Array ? Promise.resolve(doc) : graphValueBytes(doc)
 }
 
-// One input as the engine takes a row; gives its strings' text.
-function encodeRow(
-  spec: GraphSpec,
-  fields: GraphBuilderInput,
-  out: IntColumn,
-  to: (target: number, slot: GraphSlot) => number,
-): string {
+const ABSENT = -1
+const TRUE = -2
+const OTHER = -3
+
+const slotLists = new WeakMap<GraphKind, readonly string[]>()
+
+// The slots an input gives the engine after its flags, each name once, in form order.
+function slotNamesOf(kind: GraphKind): readonly string[] {
+  let names = slotLists.get(kind)
+  if (!names) {
+    const flags = new Set(kind.flagNames)
+    names = [...new Set(kind.forms.flatMap(form => form.slots.map(slot => slot.name)))].filter(name => !flags.has(name))
+    slotLists.set(kind, names)
+  }
+  return names
+}
+
+function isInt32(value: unknown): value is number {
+  return typeof value === 'number' && (value | 0) === value
+}
+
+// One input as the engine takes it, which picks its form; gives its strings' text.
+function encodeInput(spec: GraphSpec, fields: GraphBuilderInput, out: IntColumn): string {
   const kind = graphInputKind(spec, fields)
-  const form = graphInputForm(spec, kind, fields)
   out.push(kind.index)
-  out.push(form.index)
   let text = ''
   for (const { name } of kind.strings) {
     const value = fields[name]
     if (typeof value === 'string') {
-      // A host's string that is not I-JSON is its TypeError, not a refusal of the record.
-      refuseNonIJsonString(value)
       out.push(value.length)
       text += value
     } else {
-      out.push(-1)
+      out.push(value === undefined ? ABSENT : OTHER)
     }
   }
-  for (const slot of form.slots) {
-    const value = fields[slot.name]
-    const targets: readonly unknown[] = Array.isArray(value) ? value : value === undefined ? [] : [value]
-    if (slot.arity === 'one' && targets.length !== 1) {
-      throw new Error(`${kind.name} has no ${slot.name}`)
-    }
-    out.push(targets.length)
-    for (const target of targets) {
-      if (typeof target !== 'number') {
-        throw new Error(`${kind.name} ${slot.name} names no node ${String(target)}`)
+  for (const name of kind.flagNames) {
+    const value = fields[name]
+    out.push(value === undefined ? ABSENT : value === true ? TRUE : OTHER)
+  }
+  for (const name of slotNamesOf(kind)) {
+    const value = fields[name]
+    const targets: readonly unknown[] = Array.isArray(value) ? value : [value]
+    if (value === undefined) {
+      out.push(ABSENT)
+    } else if (targets.every(isInt32)) {
+      out.push(targets.length)
+      for (const target of targets) {
+        out.push(target)
       }
-      out.push(to(target, slot))
+    } else {
+      out.push(OTHER)
     }
   }
   return text
@@ -437,15 +442,8 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   }
 
   private addRow(node: Input): number {
-    const fields: GraphBuilderInput = this.toStored(node)
-    const from = String(fields[this.spec.inputTypeMember])
     const row = new IntColumn()
-    const text = encodeRow(this.spec, fields, row, (target, slot) => {
-      if (!Number.isInteger(target) || target < 0 || target > 0x7fffffff) {
-        throw new Error(`${from} ${slot.name} names no node ${target}`)
-      }
-      return target
-    })
+    const text = encodeInput(this.spec, this.toStored(node), row)
     let added: number
     try {
       added = this.native.add(row.view(0, row.length), text)
@@ -741,14 +739,7 @@ export class GraphBuilderBatch<Kind extends string, Input, Stored extends GraphB
     const { spec } = this.store
     const start = this.rows.length
     try {
-      this.texts[at] = encodeRow(spec, node, this.rows, (target, slot) => {
-        if ((target | 0) !== target) {
-          throw new Error(
-            `${graphInputKind(spec, node).name} names no ${graphKindAt(spec, slot.targetKind).name} ${target}`,
-          )
-        }
-        return target
-      })
+      this.texts[at] = encodeInput(spec, node, this.rows)
     } catch (error) {
       this.rows.truncate(start)
       throw error

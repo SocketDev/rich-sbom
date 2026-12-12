@@ -268,17 +268,14 @@ impl Records {
         let has = |member: &str| record.has(kind.key(member));
         let is_true =
             |member: &str| matches!(record.get(kind.key(member)), Some(Light::Bool(true)));
-        let Some(form) = kind.form_of(has, is_true) else {
-            return Err(Refused::whole(Fail::Record {
-                rule: rules.form.clone(),
-                message: format!(
-                    "{}: {} {index} {}",
-                    rules.form,
-                    kind.name,
-                    kind.form_failure(has, is_true)
-                ),
-            }));
-        };
+        let form = kind
+            .form_or_refusal(
+                &rules.form,
+                format_args!("{} {index}", kind.name),
+                has,
+                is_true,
+            )
+            .map_err(Refused::whole)?;
         let missing = |member: &str| Fail::Record {
             rule: rules.member.clone(),
             message: format!(

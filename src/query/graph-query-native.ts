@@ -55,14 +55,15 @@ export type NativeRecordBatch = { readonly block?: string; readonly text: string
 
 export type NativeRecords = { next(maxBytes: number): Promise<NativeRecordBatch> }
 
-// Rows name stored nodes or each other, `~at` for row `at`. Each row is its kind and form, each of
-// its kind's strings by its length in `text`, in turn, or -1 for none, then each of its form's
-// lists by length and targets, which may repeat. Refusals start `record:<rule>`, `text:` or
+// Inputs name stored nodes or each other, `~at` for input `at`. Each input is its kind, each of its
+// kind's strings by its length in `text`, in turn, then each of its flags and its forms' slots,
+// each name once, as a list by length and targets, which may repeat. -1 is absent, -3 another
+// value, and -2 a flag's true. The engine picks the form. Refusals start `record:<rule>`, `text:` or
 // `error:` and a newline, and leave the store as it was.
 export type NativeStore = {
   readonly size: number
-  add(row: Int32Array, text: string): number
-  commit(rows: Int32Array, text: string): Promise<Int32Array>
+  add(input: Int32Array, text: string): number
+  commit(inputs: Int32Array, text: string): Promise<Int32Array>
   mark(): NativeMark
   rollBack(mark: NativeMark): void
   load(document: Uint8Array): Promise<NativeNumbering>

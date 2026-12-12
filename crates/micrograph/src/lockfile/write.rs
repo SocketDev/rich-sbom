@@ -469,7 +469,7 @@ fn push_row(
         row_lists[slot] = list;
     }
     for (slot, list) in found.slots.iter().zip(&row_lists) {
-        if let Some(refused) = list_refusal(declared, found, slot, list.len()) {
+        if let Some(refused) = list_refusal(&declared.name, found, slot, list.len()) {
             return error(refused);
         }
     }

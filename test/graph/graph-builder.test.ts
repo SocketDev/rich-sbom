@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import atlasJson from '../helpers/test-atlas-spec.json' with { type: 'json' }
 import { MICRO_SBOM_KINDS, MICRO_SBOM_SPEC } from '../../src/format/document.js'
-import { GraphBuilder } from '../../src/graph/graph-builder.js'
+import { GraphBuilder, graphBuilderSpec } from '../../src/graph/graph-builder.js'
 import { compileGraphSpec } from '../../src/graph/graph-spec.js'
 import { validateGraph } from '../../src/graph/graph-validate.js'
 import { GraphRecordError, GraphTextError } from '../../src/graph/graph-errors.js'
@@ -15,7 +15,7 @@ import { example } from '../helpers/test-domain.js'
 import { identity, rejection } from '../helpers/test-utils.js'
 
 import type { MicroSBOMKind } from '../../src/format/document.js'
-import type { GraphBuilderSpec } from '../../src/graph/graph-builder.js'
+import type { GraphBuilderInput, GraphBuilderSpec } from '../../src/graph/graph-builder.js'
 import type { MicroSBOMNodeInput } from '../../src/format/micro-sbom.generated.js'
 import type { AtlasKind, AtlasNodeInput } from '../helpers/test-atlas.generated.js'
 
@@ -150,6 +150,39 @@ describe('a builder over another spec', () => {
     await expect(builder().loadWritten(repeated(doc, 'p', 0))).rejects.toThrow(
       GraphRecordError,
     )
+  })
+
+  it('takes the form its members choose, refusing an input no form fits', async () => {
+    const store = new GraphBuilder(graphBuilderSpec(ATLAS), (node: GraphBuilderInput) => node)
+    const place = store.add({ of: 'place', code: 'P' })
+    const region = store.add({ of: 'region', name: 'R' })
+    for (const stop of [{ of: 'stop', region }, { of: 'stop', place, unmapped: true }]) {
+      expect(store.readStored(store.add(stop))).toEqual(stop)
+    }
+    const noForm = `${ATLAS.rules.form}: stop names exactly one of place and region`
+    expect(() => store.add({ of: 'stop', place, region })).toThrow(GraphRecordError)
+    expect(() => store.add({ of: 'stop', place, region })).toThrow(noForm)
+    expect(() => store.add({ of: 'stop', place, unmapped: 'yes' })).toThrow(
+      `${ATLAS.rules.form}: stop has unmapped other than true`,
+    )
+    const refusals: readonly [GraphBuilderInput, string][] = [
+      [{ of: 'stop', place: 'P' }, 'stop has no place'],
+      [{ of: 'stop', place: [place, 0.5] }, 'stop has no place'],
+      [{ of: 'place', code: 5 }, 'place has no code'],
+    ]
+    for (const [input, refused] of refusals) {
+      expect(() => store.add(input)).toThrow(GraphRecordError)
+      expect(() => store.add(input)).toThrow(`${ATLAS.rules.member}: ${refused}`)
+    }
+    const size = store.size
+    const batch = store.batch()
+    batch.add({ of: 'stop', place })
+    batch.add({ of: 'stop', place, region })
+    await expect(batch.commit()).rejects.toMatchObject({
+      rule: ATLAS.rules.form,
+      message: `${ATLAS.rules.form}: stop input 1 names exactly one of place and region`,
+    })
+    expect(store.size).toBe(size)
   })
 
   it('leaves the store as it was when a load fails', async () => {

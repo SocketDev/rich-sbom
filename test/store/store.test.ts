@@ -37,6 +37,7 @@ import { laidOut, nodeListOf, writtenText } from '../helpers/test-record-list.js
 import { validateMicroSBOM } from '../../src/format/validate.js'
 
 import type { MicroSBOMNumbering } from '../../src/store/store.js'
+import type { MicroSBOMNodeInput } from '../../src/format/micro-sbom.generated.js'
 
 type Fixture = (store: MicroSBOMStore<string>) => unknown
 
@@ -332,6 +333,7 @@ describe('MicroSBOMStore', () => {
     expect(() => store.add({ kind: 'package', id: 'pkg:generic/\ud800@1' })).toThrow(
       new TypeError('A string that has a lone surrogate is not I-JSON'),
     )
+    expect(() => store.add({ kind: 'package', id: 'pkg:generic/\ud800@1' })).toThrow(TypeError)
     expect(store.size).toBe(0)
   })
 
@@ -1013,6 +1015,21 @@ describe('MicroSBOMStore', () => {
         expect.objectContaining({ rule: 'W2', block: 'dependency', at: 1 }),
       )
     }
+  })
+
+  it('refuses, as W2, a dependency it is given that no form fits', async () => {
+    const store = newStore()
+    const pkg = store.add({ kind: 'package', id: 'pkg:npm/k@1' })
+    // As an untyped host gives it.
+    const dependency: MicroSBOMNodeInput<string> = JSON.parse(`{"kind":"dependency","package":${pkg},"unresolved":false}`)
+    expect(() => store.add(dependency)).toThrow(MicroSBOMRecordError)
+    expect(() => store.add(dependency)).toThrow('W2: dependency has unresolved other than true')
+    const batch = store.batch()
+    batch.add(dependency)
+    await expect(batch.commit()).rejects.toMatchObject({
+      rule: 'W2',
+      message: 'W2: dependency input 0 has unresolved other than true',
+    })
   })
 
   it('refuses a version of a null-prototype object as E5, and of a symbol as no JSON text', async () => {

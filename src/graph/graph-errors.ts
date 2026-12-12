@@ -48,5 +48,8 @@ export function engineError(
   if (kind === 'spec') {
     return new GraphSpecError(message)
   }
+  if (kind === 'type') {
+    return new TypeError(message)
+  }
   return other(kind, rule, message) ?? new Error(message)
 }

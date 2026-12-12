@@ -42,6 +42,8 @@ pub enum Fail {
     Record { rule: String, message: String },
     // Thrown: a document's text that is not I-JSON.
     Text(String),
+    // Thrown: a host's value the builder cannot take, the host's type error.
+    Type(String),
     Error(String),
 }
 

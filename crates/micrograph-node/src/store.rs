@@ -212,20 +212,18 @@ impl NativeStore {
         locked(&self.held).store.size() as u32
     }
 
-    /// One row as `commit` takes it, naming only stored nodes.
+    /// One input as `commit` takes it, naming only stored nodes.
     #[napi(catch_unwind)]
-    pub fn add(&self, row: Int32Array, text: Utf16String) -> napi::Result<i32> {
-        writing(&self.held, |store| store.add(&row, &text))
+    pub fn add(&self, input: Int32Array, text: Utf16String) -> napi::Result<i32> {
+        writing(&self.held, |store| store.add(&input, &text))
     }
 
-    /// Rows that name stored nodes or each other, `~at` for row `at`. Each row
-    /// is its kind and form, each of its kind's strings by its length in
-    /// `text` or -1 for none, then each of its form's lists by length and
-    /// targets. Gives each row's node; a refused batch leaves the store as it was.
+    /// Inputs as `Builder::commit` takes them, `~at` for input `at`. Gives each
+    /// input's node; a refused batch leaves the store as it was.
     #[napi(ts_return_type = "Promise<Int32Array>")]
-    pub fn commit(&self, rows: Int32Array, text: Utf16String) -> AsyncTask<StoreTask<Vec<i32>>> {
-        let rows = rows.to_vec();
-        self.write_task(move |store| store.commit(&rows, &text))
+    pub fn commit(&self, inputs: Int32Array, text: Utf16String) -> AsyncTask<StoreTask<Vec<i32>>> {
+        let inputs = inputs.to_vec();
+        self.write_task(move |store| store.commit(&inputs, &text))
     }
 
     /// A task on the threadpool under the store's lock; a panic in it breaks the store.

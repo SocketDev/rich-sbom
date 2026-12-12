@@ -605,6 +605,24 @@ fn compile_kinds(
         let Some(default_form) = default_form else {
             return fail(at, "has no default form");
         };
+        let mut input_members = kind.flag_names.clone();
+        let slot_members = forms
+            .iter()
+            .map(|form| {
+                form.slots
+                    .iter()
+                    .map(|slot| {
+                        input_members
+                            .iter()
+                            .position(|member| *member == slot.name)
+                            .unwrap_or_else(|| {
+                                input_members.push(slot.name.clone());
+                                input_members.len() - 1
+                            })
+                    })
+                    .collect()
+            })
+            .collect();
         kinds.push(Kind {
             index,
             name: kind.name,
@@ -620,6 +638,8 @@ fn compile_kinds(
             forms,
             default_form,
             discriminators,
+            input_members,
+            slot_members,
             cyclic: false,
         });
     }
