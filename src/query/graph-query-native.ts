@@ -324,6 +324,9 @@ export type GraphQueryNative = {
   // change until it settles. Throws `text:` for text that is no JSON, has an I-JSON break or
   // nests past `GRAPH_MAX_DEPTH`.
   coreProblemsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeProblem[]>
+  // Throws `text:` for JSON text with an I-JSON break or nesting past `GRAPH_MAX_DEPTH`, read as the
+  // host holds it, where a lone surrogate is a unit.
+  checkText(text: string): Promise<void>
   // A document's node records as read, each target its position; refuses the first record a
   // reader refuses.
   recordsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeDocumentRecords>

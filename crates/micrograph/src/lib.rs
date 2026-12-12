@@ -45,7 +45,7 @@ pub use query::subjects::SubjectSet;
 pub use spec::{Spec, SpecError};
 pub use store::{Numbering, Pieces, Prefix, Reached, ReadDocument, RecordWriter, Store, StoreMark};
 pub use util::bytes::HeapBytes;
-pub use util::i_json::i_json_string;
+pub use util::i_json::{i_json_string, i_json_utf16_text};
 pub use util::js::{number as js_number, read_optional_number};
 #[cfg(feature = "measure")]
 pub use work::audit;

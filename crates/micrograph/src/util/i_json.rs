@@ -64,11 +64,80 @@ const SCANNED: usize = 16;
 
 // Arrays hold no names, so an object counts those open in it rather than
 // keeping a frame each: memory follows object depth only.
-struct Object<'a> {
+struct Object<'a, U: Unit> {
     first: usize,
     arrays: usize,
-    set: Option<Box<HashSet<Cow<'a, [u8]>>>>,
+    set: Option<Box<HashSet<Cow<'a, [U]>>>>,
     name_next: bool,
+}
+
+// A code unit of the text: a UTF-8 byte, or UTF-16 as a host's strings hold it.
+trait Unit: Copy + Eq + std::hash::Hash {
+    /// The unit as a byte, at least 0x80 where it is not ASCII.
+    fn byte(self) -> u8;
+    /// The code point starting at a unit that is not ASCII, and its units.
+    fn point(text: &[Self], at: usize) -> Result<Option<(u32, usize)>, String>;
+    fn decoded(units: &[Self]) -> Option<String>;
+    fn encoded(text: &str) -> Vec<Self>;
+}
+
+impl Unit for u8 {
+    fn byte(self) -> u8 {
+        self
+    }
+
+    // The text is UTF-8, checked before the scan.
+    fn point(text: &[u8], at: usize) -> Result<Option<(u32, usize)>, String> {
+        let length = match text[at] {
+            0xF0.. => 4,
+            0xE0.. => 3,
+            _ => 2,
+        };
+        let Some(units) = text.get(at..at + length) else {
+            return Ok(None);
+        };
+        let lead = u32::from(units[0]) & (0x7F >> length);
+        let point = units[1..]
+            .iter()
+            .fold(lead, |point, &unit| point << 6 | (u32::from(unit) & 0x3F));
+        Ok(Some((point, length)))
+    }
+
+    fn decoded(units: &[u8]) -> Option<String> {
+        String::from_utf8(units.to_vec()).ok()
+    }
+
+    fn encoded(text: &str) -> Vec<u8> {
+        text.as_bytes().to_vec()
+    }
+}
+
+impl Unit for u16 {
+    fn byte(self) -> u8 {
+        u8::try_from(self).unwrap_or(u8::MAX)
+    }
+
+    fn point(text: &[u16], at: usize) -> Result<Option<(u32, usize)>, String> {
+        match u32::from(text[at]) {
+            high @ 0xD800..=0xDBFF => match text.get(at + 1).map(|&unit| u32::from(unit)) {
+                Some(low @ 0xDC00..=0xDFFF) => Ok(Some((
+                    0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00),
+                    2,
+                ))),
+                _ => Err("has a lone surrogate".into()),
+            },
+            0xDC00..=0xDFFF => Err("has a lone surrogate".into()),
+            point => Ok(Some((point, 1))),
+        }
+    }
+
+    fn decoded(units: &[u16]) -> Option<String> {
+        String::from_utf16(units).ok()
+    }
+
+    fn encoded(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
 }
 
 /// The text, or the first thing in it that I-JSON (RFC 7493) refuses, in text order:
@@ -80,12 +149,22 @@ pub(crate) fn i_json_text(json: &[u8]) -> Result<&str, String> {
     let Ok(text) = std::str::from_utf8(json) else {
         return Err("is not UTF-8".into());
     };
-    let mut objects: Vec<Object> = Vec::new();
-    let mut names: Vec<Cow<[u8]>> = Vec::new();
+    scan(json)?;
+    Ok(text)
+}
+
+/// As `i_json_text`, for text held as UTF-16, where a lone surrogate is a unit.
+pub fn i_json_utf16_text(units: &[u16]) -> Done<()> {
+    scan(units).map_err(text_refused)
+}
+
+fn scan<U: Unit>(json: &[U]) -> Result<(), String> {
+    let mut objects: Vec<Object<U>> = Vec::new();
+    let mut names: Vec<Cow<[U]>> = Vec::new();
     let (mut at, mut depth) = (0, 0);
     while at < json.len() {
         let open = objects.last_mut().filter(|object| object.arrays == 0);
-        match json[at] {
+        match json[at].byte() {
             b'{' | b'[' if depth == GRAPH_MAX_DEPTH => {
                 return Err(format!("nests deeper than {GRAPH_MAX_DEPTH}"));
             }
@@ -122,16 +201,14 @@ pub(crate) fn i_json_text(json: &[u8]) -> Result<&str, String> {
                 }
             }
             b'"' => {
-                let (end, escaped) = match string_end(json, text, at + 1) {
-                    Ok(Some(found)) => found,
-                    Ok(None) => return Ok(text),
-                    Err(problem) => return Err(problem),
+                let Some((end, escaped)) = string_end(json, at + 1)? else {
+                    return Ok(());
                 };
                 if let Some(object) = open.filter(|object| object.name_next) {
                     let raw = &json[at + 1..end];
                     let name = if escaped {
                         let Some(name) = unescaped(raw) else {
-                            return Ok(text);
+                            return Ok(());
                         };
                         Cow::Owned(name)
                     } else {
@@ -149,9 +226,11 @@ pub(crate) fn i_json_text(json: &[u8]) -> Result<&str, String> {
                         }
                     };
                     if repeated {
-                        let name = String::from_utf8_lossy(&name);
+                        let Some(name) = U::decoded(&name) else {
+                            return Ok(());
+                        };
                         let Ok(name) = serde_json::to_string(&name) else {
-                            return Ok(text);
+                            return Ok(());
                         };
                         return Err(format!("duplicate member {name}"));
                     }
@@ -164,14 +243,17 @@ pub(crate) fn i_json_text(json: &[u8]) -> Result<&str, String> {
             b'-' | b'0'..=b'9' => {
                 let end = json[at..]
                     .iter()
-                    .position(|byte| {
-                        !matches!(byte, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+                    .position(|unit| {
+                        !matches!(unit.byte(), b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
                     })
                     .map_or(json.len(), |length| at + length);
-                let token = &text[at..end];
+                let token = &json[at..end];
                 // Without an exponent, only more than 308 digits reach past binary64.
-                if (token.len() > 308 || token.contains(['e', 'E']))
-                    && token.parse::<f64>().is_ok_and(f64::is_infinite)
+                if (token.len() > 308
+                    || token.iter().any(|unit| matches!(unit.byte(), b'e' | b'E')))
+                    && U::decoded(token)
+                        .and_then(|token| token.parse::<f64>().ok())
+                        .is_some_and(f64::is_infinite)
                 {
                     return Err("has a number beyond binary64's range".into());
                 }
@@ -181,7 +263,7 @@ pub(crate) fn i_json_text(json: &[u8]) -> Result<&str, String> {
         }
         at += 1;
     }
-    Ok(text)
+    Ok(())
 }
 
 /// The text, unless I-JSON refuses it.
@@ -208,22 +290,27 @@ pub(crate) fn whole<'de, T>(
 
 // Where a string's closing quote is, and whether it has escapes; `None` for text
 // that is no JSON.
-fn string_end(json: &[u8], text: &str, mut at: usize) -> Result<Option<(usize, bool)>, String> {
+fn string_end<U: Unit>(json: &[U], mut at: usize) -> Result<Option<(usize, bool)>, String> {
     let mut escaped = false;
     loop {
-        let Some(&byte) = json.get(at) else {
+        let Some(&unit) = json.get(at) else {
             return Ok(None);
         };
-        match byte {
+        match unit.byte() {
             b'"' => return Ok(Some((at, escaped))),
             b'\\' => {
                 escaped = true;
-                if json.get(at + 1) != Some(&b'u') {
-                    at += 2;
-                    continue;
+                match json.get(at + 1).map(|unit| unit.byte()) {
+                    Some(b'u') => {}
+                    // An escape is ASCII; the parser refuses any other.
+                    Some(byte) if !byte.is_ascii() => return Ok(None),
+                    _ => {
+                        at += 2;
+                        continue;
+                    }
                 }
-                let point = match unit(json, at) {
-                    Some(high @ 0xD800..=0xDBFF) => match unit(json, at + 6) {
+                let point = match escape(json, at) {
+                    Some(high @ 0xD800..=0xDBFF) => match escape(json, at + 6) {
                         Some(low @ 0xDC00..=0xDFFF) => {
                             at += 6;
                             0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
@@ -237,16 +324,29 @@ fn string_end(json: &[u8], text: &str, mut at: usize) -> Result<Option<(usize, b
                 noncharacter(point)?;
                 at += 6;
             }
-            byte if byte < 0x80 => at += 1,
+            byte if byte.is_ascii() => at += 1,
             _ => {
-                let Some(char) = text.get(at..).and_then(|rest| rest.chars().next()) else {
+                let Some((point, length)) = U::point(json, at)? else {
                     return Ok(None);
                 };
-                noncharacter(char.into())?;
-                at += char.len_utf8();
+                noncharacter(point)?;
+                at += length;
             }
         }
     }
+}
+
+// The code unit a `\uXXXX` escape at `at` spells.
+fn escape<U: Unit>(json: &[U], at: usize) -> Option<u32> {
+    let [slash, u, digits @ ..] = json.get(at..at + 6)? else {
+        return None;
+    };
+    if slash.byte() != b'\\' || u.byte() != b'u' {
+        return None;
+    }
+    digits.iter().try_fold(0, |point, unit| {
+        Some(point << 4 | char::from(unit.byte()).to_digit(16)?)
+    })
 }
 
 /// A string's UTF-16, decoded into `into` unless I-JSON refuses it (§2.1).
@@ -275,19 +375,24 @@ fn noncharacter(point: u32) -> Result<(), String> {
     Ok(())
 }
 
-// A name's UTF-8 with its escapes read; names are compared as read, not as written.
-fn unescaped(raw: &[u8]) -> Option<Vec<u8>> {
-    let quoted = [b"\"", raw, b"\""].concat();
-    let name: String = serde_json::from_slice(&quoted).ok()?;
-    Some(name.into_bytes())
+// A name with its escapes read; names are compared as read, not as written.
+fn unescaped<U: Unit>(raw: &[U]) -> Option<Vec<U>> {
+    let name: String = serde_json::from_str(&format!("\"{}\"", U::decoded(raw)?)).ok()?;
+    Some(U::encoded(&name))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{GRAPH_MAX_DEPTH, i_json_text};
+    use super::{GRAPH_MAX_DEPTH, i_json_text, scan};
 
+    // Text held as UTF-16 breaks where its UTF-8 does.
     fn i_json_break(json: &[u8]) -> Option<String> {
-        i_json_text(json).err()
+        let found = i_json_text(json).err();
+        if let Ok(text) = std::str::from_utf8(json) {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            assert_eq!(scan(&units).err(), found, "{text}");
+        }
+        found
     }
 
     #[test]
@@ -345,6 +450,8 @@ mod tests {
             (r#"["\udbff\udfff"]"#, Some("has noncharacter U+10FFFF")),
             ("[\"\\\"\", \"\\\\\"]", None),
             ("[\"\u{fffd}\"]", None),
+            ("{\"\\\u{e9}\": 1, \"a\": 1, \"a\": 2}", None),
+            ("{\"\\\u{1f600}\": 1, \"a\": 1, \"a\": 2}", None),
             (
                 r#"[{"a": 1e400"#,
                 Some("has a number beyond binary64's range"),
@@ -364,6 +471,35 @@ mod tests {
         ] {
             assert_eq!(i_json_break(bytes).as_deref(), Some("is not UTF-8"));
         }
+    }
+
+    #[test]
+    fn refuses_a_lone_surrogate_unit_wherever_it_is_in_a_string() {
+        let units = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        for (lone, problem) in [
+            (0xD800, Some("has a lone surrogate")),
+            (0xDFFF, Some("has a lone surrogate")),
+            (0xFFFF, Some("has noncharacter U+FFFF")),
+            (0x00E9, None),
+        ] {
+            let mut name = units(r#"{"a": 1, ""#);
+            name.push(lone);
+            name.extend(units(r#"": 2}"#));
+            let mut value = units(r#"["a"#);
+            value.push(lone);
+            value.extend(units(r#"", {"a": 1, "a": 2}]"#));
+            assert_eq!(scan(&name).err().as_deref(), problem, "{lone:X}");
+            assert_eq!(
+                scan(&value).err().as_deref(),
+                problem.or(Some(r#"duplicate member "a""#)),
+                "{lone:X}"
+            );
+        }
+        let reversed: [u16; 4] = [0x22, 0xDC00, 0xD800, 0x22];
+        assert_eq!(
+            scan(&reversed).err().as_deref(),
+            Some("has a lone surrogate")
+        );
     }
 
     #[test]
