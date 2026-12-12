@@ -117,7 +117,7 @@ type Entry = {
   readonly demo: Demo
   readonly tile: () => Promise<DemoTile | DemoMissing>
   view: Promise<DemoView> | undefined
-  // Requests on the view still running, and whether it closed meanwhile, so it is released only once idle.
+  // A view is released once closed and idle; `closed` holds until it is opened again, so a late request's rebuilt view is released too.
   busy: number
   closed: boolean
 }
@@ -158,7 +158,7 @@ async function page(demos: readonly Demo[]): Promise<string> {
   const imports = demos.map((demo, at) => `import tile${at} from '/files/${demo.id}/tile.js'`).join('\n')
   const listed = demos.map((demo, at) => `{ id: ${JSON.stringify(demo.id)}, title: ${JSON.stringify(demo.title)}, everyMs: ${demo.everyMs}, tile: tile${at} }`)
   const script = `<script type="module">\nimport { start } from '/gallery.js'\n${imports}\nstart([\n${listed.join(',\n')}\n], ${JSON.stringify({ limits: TILE_LIMITS })})\n</script>`
-  return template.replace('<!-- demos -->', script).replace('<!-- count -->', String(demos.length))
+  return template.replace('<!-- demos -->', () => script).replace('<!-- count -->', () => String(demos.length))
 }
 
 export type Gallery = { readonly url: string; close(): Promise<void> }
@@ -187,7 +187,6 @@ export async function startGallery(demos: readonly Demo[] = DEMOS, port = 0): Pr
       return
     }
     entry.view = undefined
-    entry.closed = false
     view.then(
       built => built.release?.(),
       () => undefined,
@@ -240,8 +239,9 @@ export async function startGallery(demos: readonly Demo[] = DEMOS, port = 0): Pr
   const hosts = new Set<string>()
 
   async function route(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    // The host check stops a rebound name; a page on another site can still send simple POSTs, and browsers mark those.
-    const crossSite = request.method !== 'GET' && request.headers['sec-fetch-site'] === 'cross-site'
+    // The host check stops a rebound name; another page, even on another localhost port, can still send simple POSTs, and browsers mark those.
+    const site = request.headers['sec-fetch-site']
+    const crossSite = request.method !== 'GET' && site !== undefined && site !== 'same-origin' && site !== 'none'
     if (!hosts.has(request.headers.host ?? '') || crossSite) {
       response.writeHead(403, { 'content-type': 'text/plain' }).end('Forbidden')
       return
@@ -250,7 +250,7 @@ export async function startGallery(demos: readonly Demo[] = DEMOS, port = 0): Pr
     const parts = path.split('/').slice(1)
     const [top = '', id = '', ...rest] = parts
     const entry = entries.get(id)
-    if (request.method === 'GET' && (path === '/' || path === '/demos' || (top === 'demos' && entry !== undefined && rest.length === 0))) {
+    if (request.method === 'GET' && (path === '/' || path === '/demos' || path === '/demos/' || (top === 'demos' && entry !== undefined && rest.length === 0))) {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
       response.end(html)
       return

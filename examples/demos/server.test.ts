@@ -149,6 +149,11 @@ describe('the gallery', () => {
       await view('b')
       expect(released).toEqual([1])
       expect(await (await fetch(new URL('d/a/x', gallery.url))).text()).toBe('/x 2')
+      expect(released).toEqual([1, 2])
+      await view('a')
+      expect(await (await fetch(new URL('d/a/x', gallery.url))).text()).toBe('/x 3')
+      expect(released).toEqual([1, 2])
+      expect((await fetch(new URL('demos/', gallery.url))).status).toBe(200)
       expect((await view('nope')).status).toBe(400)
       expect((await fetch(new URL('d/a', gallery.url), { redirect: 'manual' })).status).toBe(308)
     } finally {
@@ -188,11 +193,13 @@ describe('the gallery', () => {
     }
   })
 
-  it('refuses cross-site posts', async () => {
+  it('refuses posts from other pages', async () => {
     const gallery = await startGallery([stub('a')])
+    const post = (site: string) => fetch(new URL('gallery/api/view', gallery.url), { method: 'POST', body: 'a', headers: { 'sec-fetch-site': site } })
     try {
-      const response = await fetch(new URL('gallery/api/view', gallery.url), { method: 'POST', body: 'a', headers: { 'sec-fetch-site': 'cross-site' } })
-      expect(response.status).toBe(403)
+      expect((await post('cross-site')).status).toBe(403)
+      expect((await post('same-site')).status).toBe(403)
+      expect((await post('same-origin')).status).toBe(200)
     } finally {
       await gallery.close()
     }
