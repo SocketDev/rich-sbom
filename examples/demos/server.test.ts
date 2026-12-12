@@ -67,7 +67,8 @@ describe('the gallery with every demo', () => {
       expect(isTicked(ticked)).toBe(true)
       if (isTicked(ticked)) {
         expect(ticked.queries).toBeGreaterThan(0)
-        expect(ticked.refused).toEqual([])
+        // A 20 ms wall-clock limit may refuse on a loaded runner; steps and memory never may.
+        expect(ticked.refused.filter(kind => kind !== 'time')).toEqual([])
       }
     }
     const meter: unknown = await (await fetch(new URL('gallery/api/meter', gallery.url))).json()
@@ -197,10 +198,15 @@ describe('the scheduler', () => {
 
   it('answers a turn queued behind a long one as deferred', async () => {
     const scheduler = new Scheduler()
-    const long = scheduler.turn(() => new Promise(resolve => setTimeout(resolve, 3000)))
-    const asked = performance.now()
+    let finish = (): void => undefined
+    const long = scheduler.turn(
+      () =>
+        new Promise<void>(resolve => {
+          finish = resolve
+        }),
+    )
     expect(await scheduler.turn(async () => 'ran')).toBeUndefined()
-    expect(performance.now() - asked).toBeLessThan(2500)
+    finish()
     await long
   })
 

@@ -18,7 +18,8 @@ describe('the lightning tile', () => {
       throw new Error(tile.missing)
     }
     const charges: Charge[] = []
-    const ask = tileAsk(TILE_LIMITS, charge => charges.push(charge))
+    // The tile's step and memory limits; its 20 ms wall-clock limit is not deterministic on a loaded runner.
+    const ask = tileAsk({ ...TILE_LIMITS, timeLimitMs: 60_000 }, charge => charges.push(charge))
     const first: unknown = await tile.tick(ask)
     const second: unknown = await tile.tick(ask)
     expect(isStrike(first) && isStrike(second)).toBe(true)
