@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>μgraph Galton board</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <span class="brand"><span class="mark">μ</span><span>Galton board</span></span>
+    <span class="status" id="status">starting</span>
+  </div>
+</header>
+<main>
+  <section class="readout" id="readout" aria-label="Live readout"></section>
+  <div class="stage">
+    <section class="panel">
+      <canvas id="board" role="img" aria-label="A Galton board: rows of pegs above a histogram of the exact number of paths into each bin"></canvas>
+      <p class="hint">Every peg leads to the two below it. The bars are the engine's exact count of paths from the top peg to each bin. Click a peg to bend it right, then left, then straight: a bent peg passes its balls to its neighbour. Click a bar to see that bin's first paths.</p>
+    </section>
+    <aside class="panel">
+      <h3>Board</h3>
+      <div class="acts">
+        <select id="rows" aria-label="Rows"></select>
+        <button class="btn" id="random">Bend 8 at random</button>
+        <button class="btn" id="straight">Straighten all</button>
+      </div>
+      <h3>Bin</h3>
+      <p class="bin" id="bin">Hover or click a bar.</p>
+    </aside>
+  </div>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
