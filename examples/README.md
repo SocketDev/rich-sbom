@@ -34,3 +34,4 @@ Each directory in the table shows one idea of MicroSBOM:
 - [strata](strata): weekly snapshots composed into one document, the same bytes in any order. `pnpm run build:native && pnpm run build && node examples/strata/server.ts`
 - [galaxy](galaxy): a spinning galaxy of up to millions of systems; reach streams in, and each faction flies its own routes. `pnpm run build:native && pnpm run build && node examples/galaxy/server.ts`
 - [rain](rain): paint rain on an island; rivers grow from the count of rain reaching each cell. `pnpm run build:native && pnpm run build && node examples/rain/server.ts`
+- [xray](xray): a micrograph beside the CycloneDX JSON of the same facts, lighting the bytes a `why` reads. `pnpm run build:native && pnpm run build && node examples/xray/server.ts`
