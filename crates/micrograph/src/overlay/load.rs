@@ -677,6 +677,7 @@ pub fn load(
     }
     drop(pool);
     values.shrink_to_fit();
+    trees.settle();
     Ok(Loaded {
         owners,
         values,
