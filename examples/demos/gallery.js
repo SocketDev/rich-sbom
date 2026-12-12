@@ -239,7 +239,6 @@ export function start(demos, { limits }) {
       view.querySelector('iframe')?.remove()
       const iframe = el('iframe', '', view)
       iframe.title = tile.demo.title
-      iframe.src = `/d/${id}/`
       iframe.addEventListener('load', () =>
         iframe.contentWindow?.addEventListener('keydown', event => {
           const typing = event.target instanceof iframe.contentWindow.HTMLElement && event.target.matches('input, textarea, select, [contenteditable]')
@@ -261,6 +260,9 @@ export function start(demos, { limits }) {
     }
     const body = viewing ?? ''
     posted = posted.then(() => fetch('/gallery/api/view', { method: 'POST', body })).catch(() => undefined)
+    // The server must know the view is open before its first request, or it releases it after each one.
+    const frame = view.querySelector('iframe')
+    if (frame) posted.then(() => (frame.src = `/d/${id}/`))
     schedule()
   }
 
