@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>μgraph byte X-ray</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <span class="brand"><span class="mark">μ</span><span>Byte X-ray</span></span>
+    <span class="live" id="live"><span class="pulse"></span><span id="status">starting</span></span>
+    <div class="seg"><button id="tour" aria-pressed="true" title="When idle, ask for a random package every few seconds">Tour</button></div>
+    <div class="seg" id="theme" role="group" aria-label="Theme">
+      <button data-theme="auto" aria-pressed="true">Auto</button>
+      <button data-theme="light" aria-pressed="false">Light</button>
+      <button data-theme="dark" aria-pressed="false">Dark</button>
+    </div>
+  </div>
+</header>
+<main>
+  <section class="readout" id="readout" aria-label="Live readout"></section>
+  <div class="stage">
+    <section class="panel">
+      <h3><span id="name"></span><span>one cell is <b id="perCell"></b> bytes; both at true size</span></h3>
+      <div class="bars" id="bars"></div>
+      <div class="mosaics">
+        <div class="mosaic">
+          <h4>micrograph <span id="microLit"></span></h4>
+          <canvas id="micro" role="img" aria-label="The micrograph's bytes, one cell per run of bytes, tinted by block"></canvas>
+          <div class="legend" id="microLegend"></div>
+        </div>
+        <div class="mosaic">
+          <h4>CycloneDX JSON <span id="bomLit"></span></h4>
+          <canvas id="bom" role="img" aria-label="The CycloneDX JSON's bytes, one cell per run of bytes, tinted by member"></canvas>
+          <div class="legend" id="bomLegend"></div>
+        </div>
+      </div>
+      <p class="hint">The same facts twice: the micrograph and the CycloneDX JSON written back from it. Point at a package, in the list or in either mosaic, and the engine answers why it is here; the bytes that answer reads light up. In the micrograph they are the records on each listed path and the packages they name; in the BOM, those packages’ and the root component’s <code>bom-ref</code>s and <code>dependencies</code> entries. When idle, the tour picks a package every few seconds.</p>
+    </section>
+    <aside class="panel">
+      <h3>Packages <span id="count"></span></h3>
+      <label class="field">Filter <input id="filter" type="search" placeholder="name or purl" autocomplete="off"></label>
+      <ul class="packages" id="packages"></ul>
+      <h3 style="margin-top:12px">Why <span id="whyOf">point at a package</span></h3>
+      <ol class="chain" id="chain"></ol>
+    </aside>
+  </div>
+  <section class="panel">
+    <h3>The query <span>compiled once; each hover passes the package id as a param</span></h3>
+    <pre class="code" id="query"></pre>
+  </section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

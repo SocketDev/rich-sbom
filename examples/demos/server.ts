@@ -16,6 +16,7 @@ import { demo as rain } from '../rain/demo.ts'
 import { demo as rushHour } from '../rush-hour/demo.ts'
 import { demo as strata } from '../strata/demo.ts'
 import { demo as trainTracks } from '../train-tracks/demo.ts'
+import { demo as xray } from '../xray/demo.ts'
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -23,7 +24,7 @@ import type { Charge, Demo, DemoMissing, DemoTile, DemoView } from './demo.ts'
 
 const HERE = new URL('./', import.meta.url)
 
-export const DEMOS: readonly Demo[] = [interactive, trainTracks, lightning, blackout, rushHour, keycards, galton, gauges, dungeon, strata, galaxy, rain]
+export const DEMOS: readonly Demo[] = [interactive, trainTracks, lightning, blackout, rushHour, keycards, galton, gauges, dungeon, strata, galaxy, rain, xray]
 
 /** Milliseconds per second the tiles' turns may take together; an open full view is not capped. */
 export const TILE_SHARE_MS = 100
