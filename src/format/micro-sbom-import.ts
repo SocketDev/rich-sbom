@@ -6,8 +6,9 @@ import {
   isPosition,
   microSBOMListFlags,
 } from './document.js'
-import { addUnknownParts, graphUnknownRefusal, refuseGraphText } from '../graph/graph-builder.js'
-import { GraphTextError } from '../graph/graph-errors.js'
+import { addUnknownParts, graphUnknownRefusal } from '../graph/graph-builder.js'
+import { GraphTextError, engineCall } from '../graph/graph-errors.js'
+import { engine } from '../engine/engine.js'
 import { macrographDifference } from './macrograph.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import {
@@ -85,13 +86,13 @@ export async function importMicroSBOM<P, Values>(
   if (isObject(parsed) && !('encoding' in parsed)) {
     return MicroSBOMOverlays.load(parsed, idOf, registry, options)
   }
+  await engineCall(() => engine().checkText(text))
   if (!isObject(parsed) || parsed['encoding'] !== 'macrograph') {
     throw new MicroSBOMMacrographError(
       'encoding',
       'The text is neither a micrograph nor a macrograph',
     )
   }
-  await refuseGraphText(parsed)
   const reader = new MacrographReader(
     GraphOverlayOwners.of(registry, MICRO_SBOM_BUILT_INS),
     parsed,

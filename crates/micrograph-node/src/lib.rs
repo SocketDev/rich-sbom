@@ -13,7 +13,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use napi::bindgen_prelude::{AsyncTask, Buffer, Int32Array, Uint32Array};
+use napi::bindgen_prelude::{AsyncTask, Buffer, Int32Array, Uint32Array, Utf16String};
 use napi::{Env, Error, Status, Task};
 use napi_derive::napi;
 use serde::Deserialize;
@@ -24,7 +24,7 @@ use micrograph::{
     Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Ledger, Limits, Meter, Node,
     OverlayValues, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Refusal, Rule,
     RunOptions, Spec, SubjectSet, Universe, Unknown, UnknownParts, compile, core_problems,
-    js_number, read_optional_number,
+    i_json_utf16_text, js_number, read_optional_number,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -212,6 +212,32 @@ impl Task for CoreProblemsTask {
     fn resolve(&mut self, _: Env, problems: Vec<Problem>) -> napi::Result<Vec<NativeProblem>> {
         Ok(problems.into_iter().map(NativeProblem::from).collect())
     }
+}
+
+pub struct TextCheckTask {
+    text: Utf16String,
+}
+
+impl Task for TextCheckTask {
+    type Output = ();
+    type JsValue = ();
+
+    fn compute(&mut self) -> napi::Result<()> {
+        match panic::catch_unwind(AssertUnwindSafe(|| i_json_utf16_text(&self.text))) {
+            Ok(done) => done.map_err(thrown),
+            Err(cause) => Err(failed("text check", cause)),
+        }
+    }
+
+    fn resolve(&mut self, _: Env, (): ()) -> napi::Result<()> {
+        Ok(())
+    }
+}
+
+/// Refuses JSON text that I-JSON refuses, read as the host holds it, on the threadpool.
+#[napi(ts_return_type = "Promise<void>")]
+pub fn check_text(text: Utf16String) -> AsyncTask<TextCheckTask> {
+    AsyncTask::new(TextCheckTask { text })
 }
 
 /// The spec's own rules on a document's JSON text, on the threadpool.

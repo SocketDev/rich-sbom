@@ -497,6 +497,22 @@ describe('importMicroSBOM', () => {
     }
   })
 
+  it('refuses a macrograph that repeats a member name or holds a lone surrogate', async () => {
+    const [doc = []] = await generatedDocuments(1)
+    const overlays = await withValues(doc, 2)
+    const rest = (await asMacrograph(overlays)).trimStart().slice(1)
+    for (const [text, message] of [
+      [`{"x":1,"x":2,${rest}`, 'duplicate member "x"'],
+      [`{"x":1,"\\u0078":2,${rest}`, 'duplicate member "x"'],
+      [`{"x":"a\ud800",${rest}`, 'has a lone surrogate'],
+      [`{"encoding":"micrograph",${rest}`, 'duplicate member "encoding"'],
+    ] as const) {
+      const error = await refusal(text)
+      expect(error).toBeInstanceOf(GraphTextError)
+      expect(error).toHaveProperty('message', `Document text: ${message}`)
+    }
+  })
+
   it('refuses text that is no JSON as text', async () => {
     const error = await refusal('{"spec":')
     expect(error).toBeInstanceOf(GraphTextError)
