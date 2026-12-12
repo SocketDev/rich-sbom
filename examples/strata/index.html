@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>μgraph strata</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <span class="brand"><span class="mark">μ</span><span>Strata</span></span>
+    <span class="live" id="live"><span class="pulse"></span><span id="status">starting</span></span>
+    <div class="seg" id="theme" role="group" aria-label="Theme">
+      <button data-theme="auto" aria-pressed="true">Auto</button>
+      <button data-theme="light" aria-pressed="false">Light</button>
+      <button data-theme="dark" aria-pressed="false">Dark</button>
+    </div>
+  </div>
+</header>
+<main>
+  <section class="readout" id="readout" aria-label="Live readout"></section>
+  <div class="stage">
+    <section class="panel">
+      <canvas id="sheets" role="img" aria-label="One translucent sheet per weekly snapshot, stacking into one composed document"></canvas>
+      <div class="bars" id="bars"></div>
+      <p class="digest" id="digest"></p>
+      <p class="hint">Each sheet is one week’s lockfile of a synthetic workspace, recorded as a producer of its own. Composition (spec §6) takes the union of their nodes and stores every identical subtree once; the composed document depends only on its content, so any order gives the same bytes. A package release changes every dependency above it, and those are stored again for that week.</p>
+    </section>
+    <aside class="panel">
+      <h3>Weeks <span id="drifted"></span></h3>
+      <label class="field">Releases
+        <select id="drift" aria-label="Weekly chance that a package releases"></select>
+      </label>
+      <label class="field">Week <output id="weekOut"></output>
+        <input type="range" id="week" min="0" step="1" value="0">
+      </label>
+      <div class="acts">
+        <button class="btn" id="play" aria-pressed="false">Play</button>
+        <button class="btn" id="shuffle">Shuffle and compose again</button>
+      </div>
+      <div class="changes">
+        <div class="add"><h4 id="addedOf">added</h4><ul id="added"></ul></div>
+        <div class="drop"><h4 id="droppedOf">dropped</h4><ul id="dropped"></ul></div>
+      </div>
+    </aside>
+  </div>
+  <section class="panel">
+    <h3>The queries <span>compiled once on the composed document; each scrub passes two weeks as params</span></h3>
+    <pre class="code" id="query"></pre>
+  </section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
