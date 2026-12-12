@@ -101,7 +101,7 @@ function withRecord(
 }
 
 function check(doc: unknown) {
-  return validateMicroSBOM(microSBOMOf(doc), MICRO_SBOM_OVERLAYS)
+  return validateMicroSBOM(JSON.stringify(microSBOMOf(doc)), MICRO_SBOM_OVERLAYS)
 }
 
 function mutualA(store: MicroSBOMStore<string>) {
@@ -984,7 +984,7 @@ describe('MicroSBOMStore', () => {
       '"d":[{"p":0},{"p":0,"u":true}]',
     )
     const doc: unknown = JSON.parse(text)
-    expect(await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)).toEqual([])
+    expect(await validateMicroSBOM(text, MICRO_SBOM_OVERLAYS)).toEqual([])
     const { store: loaded } = await MicroSBOMStore.load(doc, identity)
     expect(await textOf(loaded)).toBe(text)
   })
@@ -1011,7 +1011,7 @@ describe('MicroSBOMStore', () => {
       await expect(newStore().addDocument(doc)).rejects.toMatchObject({
         rule: 'W2',
       })
-      expect(await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)).toContainEqual(
+      expect(await validateMicroSBOM(JSON.stringify(doc), MICRO_SBOM_OVERLAYS)).toContainEqual(
         expect.objectContaining({ rule: 'W2', block: 'dependency', at: 1 }),
       )
     }

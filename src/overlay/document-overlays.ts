@@ -58,7 +58,7 @@ export async function graphDocumentOverlays<Values>(
       ...nativeOverlayRegistries(spec, registry, builtIns),
     )
   } catch (error) {
-    throw engineError(error, (rule, message) => new GraphRecordError(rule, message), overlayError)
+    throw graphOverlayEngineError(error)
   }
   return {
     overlays: listed.overlays.map(overlay => ({ ...overlay, value: parsed(overlay.value) })),
@@ -68,6 +68,11 @@ export async function graphDocumentOverlays<Values>(
 
 function parsed(text: string): unknown {
   return JSON.parse(text)
+}
+
+/** An engine refusal of reading overlays as the error the host catches. */
+export function graphOverlayEngineError(error: unknown): unknown {
+  return engineError(error, (rule, message) => new GraphRecordError(rule, message), overlayError)
 }
 
 function overlayError(kind: string, rule: string | undefined, message: string): Error | undefined {

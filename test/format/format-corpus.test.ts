@@ -116,7 +116,7 @@ describe('the format corpus: validation', () => {
     if (lockfileForm !== undefined && typeof lockfileForm !== 'boolean') {
       throw new Error(`lockfileForm is no boolean in ${text(each, 'name')}`)
     }
-    const problems = await validateMicroSBOM(field(each, 'document'), registryOf(each), {
+    const problems = await validateMicroSBOM(JSON.stringify(field(each, 'document')), registryOf(each), {
       ...(lockfileForm === undefined ? {} : { lockfileForm }),
     })
     expect([...new Set(problems.map(problem => problem.rule))].sort()).toEqual(texts(field(each, 'expected')))
@@ -191,22 +191,27 @@ describe('the format corpus: document text', () => {
       expect(error).toBeInstanceOf(GraphTextError)
       expect(error).toHaveProperty('message', textRefused)
     }
+    const validated = validateMicroSBOM(text(each, 'text'), registryOf(each))
+    if (typeof textRefused === 'string') {
+      const error = await rejection(validated)
+      expect(error).toBeInstanceOf(GraphTextError)
+      expect(error).toHaveProperty('message', textRefused)
+    } else {
+      expect((await validated).map(problem => problem.rule)).toEqual(texts(field(field(each, 'expected'), 'rules')))
+    }
     const parsed = field(each, 'parsed')
     if (parsed === null) {
       return
     }
-    const doc: unknown = JSON.parse(text(each, 'text'))
     const answer = parsed ?? field(each, 'expected')
     const refused = field(answer, 'refused')
-    const validated = validateMicroSBOM(doc, registryOf(each))
-    if (typeof refused !== 'string') {
-      expect((await validated).map(problem => problem.rule)).toEqual(texts(field(answer, 'rules')))
-      return
-    }
-    for (const read of [validated, MicroSBOMStore.load(doc, identity)]) {
-      const error = await rejection(read)
+    const loaded = () => MicroSBOMStore.load(JSON.parse(text(each, 'text')), identity)
+    if (typeof refused === 'string') {
+      const error = await rejection(loaded())
       expect(error).toBeInstanceOf(GraphTextError)
       expect(error).toHaveProperty('message', refused)
+    } else if (parsed !== undefined && texts(field(answer, 'rules')).length === 0) {
+      await expect(loaded()).resolves.toBeDefined()
     }
   })
 })
@@ -234,7 +239,7 @@ describe('the format corpus: writing', () => {
     }
     const written = await exportedText(overlays, { encoding: 'micrograph' })
     expect(written).toBe(field(each, 'expected'))
-    expect(await validateMicroSBOM(JSON.parse(written), registry)).toEqual([])
+    expect(await validateMicroSBOM(written, registry)).toEqual([])
     const held = new (engine().NativeHeld)(store.native, ...nativeOverlayRegistries(MICRO_SBOM_SPEC, registry, MICRO_SBOM_BUILT_INS))
     for (const value of list(input, 'values')) {
       const nodes = Int32Array.from(positions(field(value, 'subject')).map(handle))

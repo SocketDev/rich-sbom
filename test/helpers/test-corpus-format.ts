@@ -7,7 +7,7 @@ import { validateMicroSBOM } from '../../src/format/validate.js'
 import { GraphOverlayOwners, graphDeclarationOf, graphKeyedRecord } from '../../src/overlay/overlay-declarations.js'
 import { GraphOverlayError, MicroSBOMOverlays, graphItemSpots, graphOverlayRecords } from '../../src/overlay/overlay.js'
 import { graphScopedSpec, graphSubjectValueType, isGraphSharedSpec } from '../../src/overlay/overlay-registry.js'
-import { GraphBudgetError } from '../../src/overlay/subject-index.js'
+import { GraphBudgetError } from '../../src/graph/graph-errors.js'
 import { identity, rejection } from './test-utils.js'
 import { canonicalJson, compareCodeUnits } from '../../src/util/canonical-json.js'
 import { GRAPH_MAX_DEPTH } from '../../src/util/i-json.js'
@@ -1100,7 +1100,7 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
   const files: Generated[] = []
   const cases: RoundTrip[] = []
   const add = async (name: string, from: CorpusFrom, registry: CorpusRegistryName, micrograph: string, macrograph: string) => {
-    const problems = await validateMicroSBOM(JSON.parse(compactDocument(micrograph)), CORPUS_REGISTRIES[registry])
+    const problems = await validateMicroSBOM(compactDocument(micrograph), CORPUS_REGISTRIES[registry])
     if (problems.length) {
       throw new Error(`Round trip ${name} breaks ${problems.map(problem => problem.rule).join(', ')}`)
     }
@@ -1122,9 +1122,83 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
   return { cases, files }
 }
 
+// App reads alpha, which brings in beta; lib reads the same alpha with a beta that brings in gamma,
+// by a replacement.
+function lockfileRecords(): Record<string, unknown>[] {
+  return [
+    { type: 'package', id: 'alpha@1' },
+    { type: 'package', id: 'beta@1' },
+    { type: 'package', id: 'gamma@1' },
+    { type: 'dependency', package: 2 },
+    { type: 'dependency', package: 1 },
+    { type: 'dependency', package: 1, dependsOn: [3] },
+    { type: 'dependency', package: 0, dependsOn: [4] },
+    { type: 'replacement', from: 4, to: 5 },
+    { type: 'dependencyGroup', name: 'main', direct: [6] },
+    { type: 'dependencyGroup', name: 'main', direct: [6], replacements: [7] },
+    { type: 'member', key: 'app', dependencyGroups: [8] },
+    { type: 'member', key: 'lib', dependencyGroups: [9] },
+    { type: 'workspace', root: 10, members: [10, 11] },
+    { type: 'producer', tool: 'example', workspaces: [12] },
+  ]
+}
+
+// Lib's group has an alpha of its own in place of the replacement, so the trees are not in lockfile form.
+function copiedTreeRecords(): Record<string, unknown>[] {
+  const records = lockfileRecords()
+  records.splice(
+    7,
+    3,
+    { type: 'dependency', package: 0, dependsOn: [5] },
+    { type: 'dependencyGroup', name: 'main', direct: [6] },
+    { type: 'dependencyGroup', name: 'main', direct: [7] },
+  )
+  return records
+}
+
+// App reads alpha, which brings in beta; delta, which no group reads, is listed as unreached, and
+// app declares it where `declared`.
+async function unreachedDelta(declared: boolean): Promise<Doc> {
+  const doc = laidOut(MICRO_SBOM_SPEC, [
+    { type: 'package', id: 'alpha@1' },
+    { type: 'package', id: 'beta@1' },
+    { type: 'package', id: 'delta@1' },
+    { type: 'dependency', package: 1 },
+    { type: 'dependency', package: 0, dependsOn: [3] },
+    { type: 'dependency', package: 2 },
+    { type: 'dependencyGroup', name: 'main', direct: [4] },
+    { type: 'member', key: 'app', dependencyGroups: [6] },
+    { type: 'workspace', root: 7, members: [7], unreached: [5] },
+    { type: 'producer', tool: 'example', workspaces: [8] },
+  ])
+  if (!declared) {
+    return doc
+  }
+  const overlays = await MicroSBOMOverlays.load(doc, identity, CORPUS_REGISTRIES['micro-sbom'])
+  const numbering = await overlays.store.documentNumbering()
+  overlays.set('declarations', [9, 8, 7, 5].map(position => numbering.node(position)), { file: 'app/build.file' })
+  return JSON.parse(await exportedText(overlays, { encoding: 'micrograph' }))
+}
+
+async function lockfileFormCases(): Promise<ValidateCase[]> {
+  const copied = laidOut(MICRO_SBOM_SPEC, copiedTreeRecords())
+  const unreachedRead = laidOut(MICRO_SBOM_SPEC, lockfileRecords().map((record, at) => (at === 12 ? { ...record, unreached: [4] } : record)))
+  return Promise.all(
+    [
+      { name: 'W13/copied-tree', document: copied, expected: ['W13'] },
+      { name: 'W13/copied-tree-unchecked', document: copied, expected: [], lockfileForm: false as const },
+      { name: 'W13/unreached-read', document: unreachedRead, expected: ['W13'] },
+      { name: 'W13/unreached-unread', document: await unreachedDelta(false), expected: [] },
+      { name: 'W13/unreached-unread-declared', document: await unreachedDelta(true), expected: [] },
+    ].map(withProblems),
+  )
+}
+
 // An overlay case's problems in full, so each runner checks their messages.
 async function withProblems(each: ValidateCase): Promise<ValidateCase> {
-  const problems = await validateMicroSBOM(each.document, CORPUS_REGISTRIES[each.registry ?? 'micro-sbom'])
+  const problems = await validateMicroSBOM(JSON.stringify(each.document), CORPUS_REGISTRIES[each.registry ?? 'micro-sbom'], {
+    lockfileForm: each.lockfileForm ?? true,
+  })
   return {
     ...each,
     problems: problems.map(({ rule, block, at, detail }) => ({
@@ -1297,7 +1371,7 @@ export async function formatFiles(): Promise<Generated[]> {
   const overlays = await Promise.all(overlayCases().map(withProblems))
   return [
     { path: 'format/core.jsonl', text: `${coreCases().map(coreLine).join('\n')}\n` },
-    { path: 'format/validate.jsonl', text: `${[...validateCases(), ...overlays].map(validateLine).join('\n')}\n` },
+    { path: 'format/validate.jsonl', text: `${[...validateCases(), ...overlays, ...(await lockfileFormCases())].map(validateLine).join('\n')}\n` },
     { path: 'format/overlays.jsonl', text: `${(await loadCases(cases, files, overlays)).join('\n')}\n` },
     { path: 'format/text.jsonl', text: `${(await textCases()).map(({ name, from = 'construction', ...each }) => JSON.stringify({ name, from, registry: 'micro-sbom', ...each })).join('\n')}\n` },
     { path: 'format/write.jsonl', text: `${writeCases().map(writeLine).join('\n')}\n` },

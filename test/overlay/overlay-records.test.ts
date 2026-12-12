@@ -20,7 +20,7 @@ import {
   graphItemBudget,
   graphRecordPosition,
 } from '../../src/overlay/overlay-records.js'
-import { GraphBudgetError } from '../../src/overlay/subject-index.js'
+import { GraphBudgetError } from '../../src/graph/graph-errors.js'
 import { GraphOverlayError } from '../../src/overlay/overlay-forms.js'
 import { MicroSBOMOverlays, composeMicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
@@ -168,7 +168,7 @@ function namesOf(doc: unknown): string[] {
 }
 
 async function rules(doc: unknown): Promise<string[]> {
-  return (await validateMicroSBOM(doc, REGISTRY)).map(({ rule }) => rule)
+  return (await validateMicroSBOM(JSON.stringify(doc), REGISTRY)).map(({ rule }) => rule)
 }
 
 describe('Chunked and shared values', () => {
@@ -455,7 +455,7 @@ describe('Bounding values as read', () => {
     expect(JSON.stringify(doc).length).toBeLessThan(40_000)
     const refused = new GraphBudgetError('itemBudget', GRAPH_ITEM_FLOOR)
     await expect(MicroSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toEqual(refused)
-    await expect(validateMicroSBOM(doc, REGISTRY)).rejects.toEqual(refused)
+    await expect(validateMicroSBOM(JSON.stringify(doc), REGISTRY)).rejects.toEqual(refused)
   })
 
   it('reads a large document past the floor, its budget scaled by its size', async () => {
@@ -516,7 +516,7 @@ describe('Bounding values as read', () => {
     least(itemBudget => MicroSBOMOverlays.load(doc, identity, REGISTRY, { itemBudget }))
   const validating = (doc: unknown) =>
     least(async itemBudget => {
-      expect(await validateMicroSBOM(doc, REGISTRY, { itemBudget })).toEqual([])
+      expect(await validateMicroSBOM(JSON.stringify(doc), REGISTRY, { itemBudget })).toEqual([])
     })
 
   it('counts as many items in validating as in loading', async () => {
@@ -534,7 +534,7 @@ describe('Bounding values as read', () => {
     const refused = { ...doc, o }
     const problems = (read: unknown) =>
       least(async itemBudget => {
-        await validateMicroSBOM(read, REGISTRY, { itemBudget })
+        await validateMicroSBOM(JSON.stringify(read), REGISTRY, { itemBudget })
       })
     expect(await rules(refused)).toContain('O3')
     expect(await problems(refused)).toBeLessThanOrEqual(await problems(doc))

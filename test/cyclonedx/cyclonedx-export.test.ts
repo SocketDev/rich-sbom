@@ -6,7 +6,8 @@ import {
   MICRO_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
-import { GraphBudgetError, GraphTreeMeter } from '../../src/overlay/subject-index.js'
+import { GraphBudgetError } from '../../src/graph/graph-errors.js'
+import { GraphTreeMeter } from '../../src/overlay/subject-index.js'
 import { MicroSBOMStore } from '../../src/store/store.js'
 import { CYCLONEDX_FULL } from '../helpers/test-cyclonedx.js'
 import { cycloneDX16Errors } from '../helpers/test-cyclonedx-schema.js'

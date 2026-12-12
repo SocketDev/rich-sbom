@@ -65,11 +65,11 @@ describe('the stress generator', () => {
   })
 
   it('writes a document the spec accepts, lockfile form included', async () => {
-    expect(await validateMicroSBOM(doc, STRESS_REGISTRY)).toEqual([])
+    expect(await validateMicroSBOM(text, STRESS_REGISTRY)).toEqual([])
   })
 
   it('writes a document the spec accepts with members values only', async () => {
-    expect(await validateMicroSBOM(JSON.parse(await written(MEMBERS_SHAPE)), STRESS_REGISTRY)).toEqual([])
+    expect(await validateMicroSBOM(await written(MEMBERS_SHAPE), STRESS_REGISTRY)).toEqual([])
   })
 
   it('writes the shapes the spec allows: cycles, module dependencies, replacements, flags, versions, unreached', () => {

@@ -1,11 +1,13 @@
 use std::sync::Arc;
 
-use crate::util::seeded::HashMap;
+use crate::util::seeded::{HashMap, HashSet};
 
 use crate::graph::document::Problem;
 use crate::graph::layout::Layout;
 use crate::graph::problems::core_graph;
 use crate::graph::records::Records;
+use crate::lockfile::extension_breaks;
+use crate::lockfile::form::{Declared, bind_extensions};
 use crate::overlay::chunks::RecordReader;
 use crate::overlay::error::{OverlayError, Read, Refusal};
 use crate::overlay::items::ItemReader;
@@ -14,18 +16,19 @@ use crate::overlay::load::{
     Document, ReadScope, Registered, ValueCheck, item_budget, prepare_items, read_document,
     read_record, registered, scope_count_error, scope_positions, scopes_of,
 };
+use crate::overlay::owners::Owners;
 use crate::overlay::records::Kept;
-use crate::overlay::registry::Registry;
+use crate::overlay::registry::{Declaration, Registry};
 use crate::overlay::subject_graph::Graph;
 use crate::overlay::trees::{TreeMeter, Trees};
 use crate::spec::Spec;
-use crate::work::Fail;
+use crate::util::i_json::text_refused;
 
-/// Each subject's path, flat, and its value as read.
-pub struct Walked {
-    pub depth: usize,
-    pub paths: Vec<i32>,
-    pub values: Vec<Id>,
+/// What validating an overlay's values found: the breaks of its values in
+/// walk order, and its subjects' paths, flat, where they are kept.
+struct Walked {
+    problems: Vec<Problem>,
+    paths: Option<Vec<i32>>,
 }
 
 struct Scope {
@@ -34,19 +37,29 @@ struct Scope {
     reached: bool,
 }
 
-struct Walk {
+struct Walk<'a> {
     scopes: Vec<Scope>,
     by_positions: HashMap<Vec<i32>, usize>,
     deepest: usize,
+    check: ValueCheck<'a>,
+    refused: HashSet<Id>,
     found: Walked,
 }
 
-fn overlay_problem(owners: &crate::overlay::owners::Owners, error: &OverlayError) -> Problem {
+fn overlay_problem(owners: &Owners, error: &OverlayError) -> Problem {
     Problem::of(error.rule, owners.written_error(error).message())
+}
+
+/// The overlay rules' breaks, and the subjects' paths of each overlay named
+/// in `kept` whose values were read; none where the records cannot be read.
+pub struct OverlayProblems {
+    pub problems: Vec<Problem>,
+    pub paths: Option<HashMap<String, Vec<i32>>>,
 }
 
 /// The overlay rules (O1 to O4, and W8 of declarations and chunks) on a
 /// document whose core breaks none; a host limit on reading stops it.
+#[allow(clippy::too_many_arguments)]
 pub fn overlay_problems(
     spec: Arc<Spec>,
     text: &str,
@@ -55,14 +68,20 @@ pub fn overlay_problems(
     registry: &Registry,
     built_ins: impl Into<Arc<Registry>>,
     budget: Option<f64>,
-) -> Read<Vec<Problem>> {
+    kept: &[&str],
+) -> Read<OverlayProblems> {
     let Document {
         owners,
         mut pool,
         records: overlay,
     } = match read_document(&spec, text, registry, built_ins, Kept::Whole)? {
         Ok(document) => document,
-        Err(error) => return Ok(vec![Problem::of(error.rule, error.message())]),
+        Err(error) => {
+            return Ok(OverlayProblems {
+                problems: vec![Problem::of(error.rule, error.message())],
+                paths: None,
+            });
+        }
     };
     let mut problems = Vec::new();
     let declarations = &spec.declarations.name;
@@ -118,48 +137,63 @@ pub fn overlay_problems(
             ));
         }
     }
+    // An overlay with no records has no subjects with values.
+    let mut paths: HashMap<String, Vec<i32>> = kept
+        .iter()
+        .filter(|&&name| !overlay.scoped.iter().any(|(scoped, _)| scoped == name))
+        .map(|&name| (name.to_string(), Vec::new()))
+        .collect();
     let mut reader = RecordReader::new(&mut pool, &overlay.chunks, budget);
     let mut items = ItemReader::default();
-    let prepared = match prepare_items(&owners, &overlay.scoped, &mut reader, &mut items) {
-        Ok(()) => true,
+    match prepare_items(&owners, &overlay.scoped, &mut reader, &mut items) {
+        Ok(()) => {}
         Err(Refusal::Overlay(error)) => {
             problems.push(overlay_problem(&owners, &error));
-            false
+            return Ok(OverlayProblems {
+                problems,
+                paths: Some(paths),
+            });
         }
         Err(other) => return Err(other),
-    };
-    if !prepared {
-        return Ok(problems);
     }
     let overlays = registered(&owners, &overlay.scoped);
     let graph = Graph::new(&spec, records);
     let mut trees = Trees::new(spec.clone(), graph, TreeMeter::new(f64::INFINITY));
-    let walked = overlay_values(&spec, &mut trees, &overlays, &mut reader, &mut items)?;
+    let report = |error: &OverlayError, path: &[i32]| {
+        let at: Vec<String> = path
+            .iter()
+            .map(|&position| layout.place(&spec, position as usize).1.to_string())
+            .collect();
+        Problem::of(
+            error.rule,
+            format!(
+                "{}, at [{}]",
+                owners.written_error(error).message(),
+                at.join(",")
+            ),
+        )
+    };
+    let walked = overlay_values(
+        &spec,
+        &mut trees,
+        &overlays,
+        &mut reader,
+        &mut items,
+        &report,
+        kept,
+    )?;
     let mut every_value_read = true;
     for (overlay, walked) in overlays.iter().zip(walked) {
-        let walked = match walked {
-            Ok(walked) => walked,
+        match walked {
+            Ok(walked) => {
+                problems.extend(walked.problems);
+                if let Some(found) = walked.paths {
+                    paths.insert(overlay.name.to_string(), found);
+                }
+            }
             Err(error) => {
                 problems.push(overlay_problem(&owners, &error));
                 every_value_read = false;
-                continue;
-            }
-        };
-        let mut check = ValueCheck::new(overlay);
-        for (at, &value) in walked.values.iter().enumerate() {
-            if let Err(error) = check.check(reader.pool_ref(), value) {
-                let path: Vec<String> = walked.paths[at * walked.depth..(at + 1) * walked.depth]
-                    .iter()
-                    .map(|&position| layout.place(&spec, position as usize).1.to_string())
-                    .collect();
-                problems.push(Problem::of(
-                    error.rule,
-                    format!(
-                        "{}, at [{}]",
-                        owners.written_error(&error).message(),
-                        path.join(",")
-                    ),
-                ));
             }
         }
     }
@@ -168,19 +202,25 @@ pub fn overlay_problems(
         Err(Refusal::Overlay(error)) => problems.push(overlay_problem(&owners, &error)),
         Err(other) => return Err(other),
     }
-    Ok(problems)
+    Ok(OverlayProblems {
+        problems,
+        paths: Some(paths),
+    })
 }
 
-/// `graphOverlayValues`: one walk per subject kind serves every overlay; one
-/// whose records do not fit the walk gives its error in place of values.
-pub fn overlay_values(
+/// One walk per subject kind serves every overlay, checking each value as
+/// it is reached and `report`ing its breaks; one whose records do not fit
+/// the walk gives its error in place of its breaks.
+fn overlay_values<'a>(
     spec: &Spec,
     trees: &mut Trees,
-    overlays: &[Registered<'_>],
+    overlays: &'a [Registered<'a>],
     reader: &mut RecordReader<'_>,
     items: &mut ItemReader,
+    report: &dyn Fn(&OverlayError, &[i32]) -> Problem,
+    kept: &[&str],
 ) -> Read<Vec<Result<Walked, OverlayError>>> {
-    let mut walks: Vec<Result<Walk, OverlayError>> = Vec::with_capacity(overlays.len());
+    let mut walks: Vec<Result<Walk<'a>, OverlayError>> = Vec::with_capacity(overlays.len());
     let mut by_subject: Vec<(String, Vec<usize>)> = Vec::new();
     for (at, overlay) in overlays.iter().enumerate() {
         let (name, subject) = (overlay.name, &overlay.subject);
@@ -221,10 +261,11 @@ pub fn overlay_values(
             scopes,
             by_positions,
             deepest,
+            check: ValueCheck::new(overlay),
+            refused: HashSet::default(),
             found: Walked {
-                depth,
-                paths: Vec::new(),
-                values: Vec::new(),
+                problems: Vec::new(),
+                paths: kept.contains(&name).then(Vec::new),
             },
         }));
         match by_subject.iter_mut().find(|(known, _)| known == subject) {
@@ -232,6 +273,7 @@ pub fn overlay_values(
             None => by_subject.push((subject.clone(), vec![at])),
         }
     }
+    let pool = reader.pool_ref();
     for (subject, of_subject) in &by_subject {
         trees.for_each(subject, &mut |path| {
             for &at in of_subject {
@@ -245,9 +287,17 @@ pub fn overlay_values(
                     scope.reached = true;
                     let position = scope.count;
                     scope.count += 1.0;
-                    if let Some(k) = scope.read.reading.index_at(position) {
-                        walk.found.paths.extend_from_slice(path);
-                        walk.found.values.push(scope.read.reading.listed[k]);
+                    let Some(k) = scope.read.reading.index_at(position) else {
+                        break;
+                    };
+                    if let Some(paths) = &mut walk.found.paths {
+                        paths.extend_from_slice(path);
+                    }
+                    let value = scope.read.reading.listed[k];
+                    if let Err(error) = walk.check.check(pool, value)
+                        && walk.refused.insert(value)
+                    {
+                        walk.found.problems.push(report(&error, path));
                     }
                     break;
                 }
@@ -278,29 +328,68 @@ pub fn overlay_values(
         .collect())
 }
 
-/// `validateMicroSBOM` but its lockfile form (W13): the core rules, then,
-/// where they find no break, the overlay rules.
+/// The host's choices in validating.
+#[derive(Clone, Copy, Debug)]
+pub struct ValidateOptions {
+    /// Checks W13, whose cost is the size of every group's tree, which an
+    /// untrusted document can make far larger than itself.
+    pub lockfile_form: bool,
+    pub item_budget: Option<f64>,
+}
+
+/// The core rules, then, where they find no break, the overlay rules and
+/// the spec's extensions, which read the paths of the registry's overlays
+/// they name.
 pub fn validate(
     spec: &Arc<Spec>,
     json: &[u8],
     registry: &Registry,
     built_ins: impl Into<Arc<Registry>>,
-    item_budget: Option<f64>,
+    options: ValidateOptions,
 ) -> Read<Vec<Problem>> {
     let core = core_graph(spec, json)?;
     let Some((layout, records)) = core.graph else {
         return Ok(core.problems);
     };
-    let Ok(text) = std::str::from_utf8(json) else {
-        return Err(Refusal::Fail(Fail::Text("The document is no UTF-8".into())));
+    let extensions = if options.lockfile_form {
+        bind_extensions(spec)?
+    } else {
+        Vec::new()
     };
-    overlay_problems(
+    // The core rules read the text as I-JSON already.
+    let text = std::str::from_utf8(json).map_err(text_refused)?;
+    let records = Arc::new(records);
+    let declared: Vec<(&str, &str)> = extensions
+        .iter()
+        .filter_map(|extension| {
+            let name = extension.declarations();
+            match registry.get(name) {
+                Some(Declaration::Overlay { subject, .. }) => Some((name, subject.as_str())),
+                _ => None,
+            }
+        })
+        .collect();
+    let kept: Vec<&str> = declared.iter().map(|(name, _)| *name).collect();
+    let OverlayProblems {
+        mut problems,
+        paths,
+    } = overlay_problems(
         spec.clone(),
         text,
         &layout,
-        Arc::new(records),
+        records.clone(),
         registry,
         built_ins,
-        item_budget,
-    )
+        options.item_budget,
+        &kept,
+    )?;
+    let Some(paths) = paths else {
+        return Ok(problems);
+    };
+    let of = |name: &str| {
+        let (_, subject) = declared.iter().find(|(known, _)| *known == name)?;
+        Declared::of(spec, subject, paths.get(name)?)
+    };
+    problems.extend(extension_breaks(spec, &extensions, &layout, &records, of)?);
+    Ok(problems)
 }

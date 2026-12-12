@@ -42,7 +42,7 @@ describe('LockfileWorkspace', () => {
     expect(nodes.filter(({ type }) => type === 'replacement')).toEqual([
       { type: 'replacement', from: 2, to: 4 },
     ])
-    expect(await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(doc), MICRO_SBOM_OVERLAYS)).toEqual([])
   })
 
   it('refuses a module dependency on a member the workspace does not have', async () => {

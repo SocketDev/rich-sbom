@@ -417,7 +417,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
       { type: 'workspace', root: 7, members: [7, 5] },
       { type: 'producer', tool: 'example', workspaces: [8, 9] },
     ]
-    const problems = await validateMicroSBOM(microSBOMOf(doc), MICRO_SBOM_OVERLAYS)
+    const problems = await validateMicroSBOM(JSON.stringify(microSBOMOf(doc)), MICRO_SBOM_OVERLAYS)
     expect(problems.map(({ rule, block, at }) => ({ rule, block, at }))).toEqual([
       { rule: 'W3b', block: 'workspace', at: 1 },
     ])
@@ -434,7 +434,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
 
   it('reports W13 past a space record it cannot read', async ({ expect }) => {
     const doc = [...copiedTree(), items('definedAt//nothing', ['x'])]
-    const problems = await validateMicroSBOM(microSBOMOf(doc), MICRO_SBOM_OVERLAYS)
+    const problems = await validateMicroSBOM(JSON.stringify(microSBOMOf(doc)), MICRO_SBOM_OVERLAYS)
     expect(problems.map(({ rule }) => rule)).toEqual(['O1', 'W13'])
   })
 
@@ -700,14 +700,6 @@ describe.concurrent('overlay forms and items', { timeout: 60_000 }, () => {
       )
     },
   )
-
-  it('refuses an item its spec refuses', async ({ expect }) => {
-    const doc = withRecords(advisories('not an object'), affects(0))
-    expect(await run('validate', doc)).toMatchObject(rules('O3'))
-    expect(await run('loadOverlays', doc)).toMatchObject(
-      threw('GraphOverlayError', 'O3'),
-    )
-  })
 
   it.for([
     [
@@ -1052,17 +1044,6 @@ describe.concurrent('random documents', { timeout: 120_000 }, () => {
   )
 })
 
-describe('documents built in memory', () => {
-  it.for([Number.NaN, undefined, () => 1])(
-    'refuses values JSON cannot hold, such as %s',
-    async value => {
-      const doc = withRecords(definedAt({ values: [value], column: '000' }))
-      const validated = validateMicroSBOM(microSBOMOf(doc), MICRO_SBOM_OVERLAYS)
-      await expect(validated).rejects.toThrow(GraphTextError)
-    },
-  )
-})
-
 describe('registries', () => {
   const location = MICRO_SBOM_OVERLAYS.definedAt
 
@@ -1093,12 +1074,12 @@ describe('registries', () => {
         items(`${name}//file`, ['manifest']),
       ]),
     ])
-    expect(await validateMicroSBOM(microSBOMOf(doc), registry)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(microSBOMOf(doc)), registry)).toEqual([])
     const refused = declaredIn(registry, [
       ...base(),
       { ...definedAt({ at: [0], entries: [['x']] }), name: '__proto__' },
     ])
-    expect(await validateMicroSBOM(microSBOMOf(refused), registry)).toMatchObject([
+    expect(await validateMicroSBOM(JSON.stringify(microSBOMOf(refused)), registry)).toMatchObject([
       { rule: 'O3' },
     ])
   })

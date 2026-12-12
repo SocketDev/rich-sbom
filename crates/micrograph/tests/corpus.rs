@@ -12,8 +12,8 @@ use micrograph::encode::Handles;
 use micrograph::{
     Builder, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS, Limits, LoadOptions, Meter, Node,
     OverlayValues, Overlays, ParamValue, Params, Problem, RUN_CHUNK_BYTES, Records, Refusal,
-    Registry, RunOptions, Spec, Store, ValueId, compile, core_problems, document_overlays,
-    load_overlays, validate, write_loaded,
+    Registry, RunOptions, Spec, Store, ValidateOptions, ValueId, compile, core_problems,
+    document_overlays, load_overlays, validate, write_loaded,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -379,7 +379,7 @@ fn built_ins() -> Registry {
 fn refusal(refusal: Refusal) -> String {
     match refusal {
         Refusal::Overlay(error) => error.message(),
-        Refusal::Budget { budget, limit } => Refusal::budget_message(budget, limit),
+        Refusal::Budget { budget, limit } => format!("{} {limit}", budget.name()),
         Refusal::Fail(Fail::Record { message, .. }) => message,
         Refusal::Fail(fail) => panic!("loading failed: {fail:?}"),
     }
@@ -399,12 +399,16 @@ fn validate_corpus() {
         run += 1;
         let raw: RawCase = serde_json::from_str(line).expect("a case is JSON");
         let registry = corpus_registry(text(&case["registry"]));
+        let options = ValidateOptions {
+            lockfile_form: case["options"]["lockfileForm"].as_bool().unwrap_or(true),
+            item_budget: None,
+        };
         let problems = validate(
             &spec,
             raw.document.get().as_bytes(),
             &registry,
             built_ins.clone(),
-            None,
+            options,
         )
         .unwrap_or_else(|stopped| panic!("{}: {}", text(&case["name"]), refusal(stopped)));
         let found: BTreeSet<&str> = problems

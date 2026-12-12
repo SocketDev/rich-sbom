@@ -150,7 +150,7 @@ describe('addSPDX', () => {
   it('writes documents the validator accepts, lockfile form included', async () => {
     for (const [, json] of SPDX_DOCUMENTS) {
       const { overlays } = await read(json)
-      expect(await validateMicroSBOM(await overlays.document(), REGISTRY)).toEqual([])
+      expect(await validateMicroSBOM(JSON.stringify(await overlays.document()), REGISTRY)).toEqual([])
     }
   })
 
@@ -192,7 +192,7 @@ describe('addSPDX', () => {
     expect((await microSBOMMacrograph(overlays)).producers.map(({ source, run }) => `${source} ${run}`).sort()).toEqual(
       [`a.json ${spdxRun(SPDX_FULL)}`, `a.json ${spdxRun(SPDX_ROOT_ONLY)}`].sort(),
     )
-    expect(await validateMicroSBOM(await overlays.document(), REGISTRY)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(await overlays.document()), REGISTRY)).toEqual([])
     const both = emptyOverlays()
     await Promise.all([
       addSPDX(both, SPDX_FULL, { source: 'b.json' }),

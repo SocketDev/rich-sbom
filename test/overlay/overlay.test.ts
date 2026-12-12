@@ -4,7 +4,7 @@ import { canonicalJson, isJsonValue } from '../../src/util/canonical-json.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../../src/overlay/overlay-records.js'
 import { graphKeyedRecord } from '../../src/overlay/overlay-declarations.js'
 import { GraphItemWriter } from '../../src/overlay/overlay-items.js'
-import { GraphTextError } from '../../src/graph/graph-errors.js'
+import { GraphBudgetError, GraphTextError } from '../../src/graph/graph-errors.js'
 import { graphLayout } from '../../src/graph/graph-layout.js'
 import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import {
@@ -27,7 +27,6 @@ import { MicroSBOMStore } from '../../src/store/store.js'
 import { recordSubjectGraph } from '../helpers/test-subject-graph.js'
 import {
   MICRO_SBOM_SUBJECT_PATHS,
-  GraphBudgetError,
   GraphTreeMeter,
   forEachGraphSubject,
   forEachMicroSBOMSubject,
@@ -805,7 +804,7 @@ describe('Reading a document with members of no block', () => {
     overlays.set('definedAt', [producer, workspace, a], { file: 'a/pom.xml' })
     const doc = await overlays.document()
     const later = withUnknownMember(doc, 'd', [{ note: 'a block from a later version' }])
-    expect(await validateMicroSBOM(later, HOST)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(later), HOST)).toEqual([])
     const read = await MicroSBOMOverlays.load(later, identity, HOST)
     expect(await read.encode()).toEqual(await overlays.encode())
     expect(await read.document()).toEqual(doc)
@@ -1075,7 +1074,7 @@ describe('Writing a loaded document again', () => {
     try {
       const written = await read.document()
       expect(advisoriesOf(written)).toEqual(advisoriesOf(doc).slice(0, -1))
-      expect(await validateMicroSBOM(written, HOST)).toEqual([])
+      expect(await validateMicroSBOM(JSON.stringify(written), HOST)).toEqual([])
       expect(seed).not.toHaveBeenCalled()
     } finally {
       seed.mockRestore()
@@ -1093,7 +1092,7 @@ describe('Writing a loaded document again', () => {
         record.n === 'example.advisory' ? { ...record, u: 2, e: [advisory('EX-1'), advisory('EX-9')] } : record,
       ),
     }
-    expect(await validateMicroSBOM(unheld, HOST)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(unheld), HOST)).toEqual([])
     const read = await MicroSBOMOverlays.load(unheld, identity, HOST)
     const seed = vi.spyOn(GraphItemWriter.prototype, 'seed')
     try {
@@ -1147,7 +1146,7 @@ describe('Writing a loaded document again', () => {
       ...(doc.c ? { c: doc.c.map(declared) } : {}),
       o: (doc.o ?? []).map(declared),
     }
-    expect((await validateMicroSBOM(twice, HOST)).map(({ rule }) => rule)).toEqual(['W8'])
+    expect((await validateMicroSBOM(JSON.stringify(twice), HOST)).map(({ rule }) => rule)).toEqual(['W8'])
     const rewritten = async <Values>(registry: GraphOverlayRegistry<Values>) => {
       const read = await MicroSBOMOverlays.load(twice, identity, registry)
       expect(await seeding(() => read.document())).toEqual({ written: doc, seeded: 1 })
@@ -1170,7 +1169,7 @@ describe('Writing a loaded document again', () => {
     const doc = await read.document()
     expect(doc).toEqual(await affectsOnly.document())
     expect(advisoriesOf(doc)).toEqual([advisory('EX-1')])
-    expect(await validateMicroSBOM(doc, linesWritten(false))).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(doc), linesWritten(false))).toEqual([])
   })
 })
 
@@ -2000,7 +1999,7 @@ describe('rebindMicroSBOMOverlays', () => {
       ['a y', 'a y'],
       ['b x', 'b x'],
     ])
-    expect(await validateMicroSBOM(await target.document(), HOST)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(await target.document()), HOST)).toEqual([])
   })
 })
 
@@ -2422,7 +2421,7 @@ describe('Shared types', () => {
       ],
     })
     const doc: MicroSBOM = JSON.parse(JSON.stringify(await overlays.document()))
-    expect(await validateMicroSBOM(doc, HOST)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(doc), HOST)).toEqual([])
     const read = await MicroSBOMOverlays.load(doc, identity, HOST)
     const loaded = await read.store.numbering()
     expect(
@@ -2449,7 +2448,7 @@ describe('Shared types', () => {
     expect(
       read.all('example.affects', [await packageIn(read.store, 'pkg:maven/x/a')]),
     ).toEqual(ids.toSorted().map(advisory))
-    expect(await validateMicroSBOM(doc, HOST)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(doc), HOST)).toEqual([])
   })
 
   it('composes documents that carry one value into a document with it once', async () => {
@@ -2472,7 +2471,7 @@ describe('Shared types', () => {
     const composed = await composeMicroSBOMOverlays(HOST, identity, ...parts)
     const doc = await composed.document()
     expect(advisoriesOf(doc)).toEqual([advisory('EX-0'), advisory('EX-5')])
-    expect(await validateMicroSBOM(doc, HOST)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(doc), HOST)).toEqual([])
     const read = await MicroSBOMOverlays.load(doc, identity, HOST)
     expect(
       read.all('example.affects', [await packageIn(read.store, GUAVA)]),
@@ -2493,7 +2492,7 @@ describe('Shared types', () => {
       advisory('member x main b -> a'),
       advisory('member y main b -> a'),
     ])
-    expect(await validateMicroSBOM(doc, HOST)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(doc), HOST)).toEqual([])
   })
 
   it("refuses a merged value its shared type's spec refuses", async () => {
@@ -2558,7 +2557,7 @@ describe('Shared types', () => {
     const doc = await overlays.document()
     const fixedBy = doc.o?.find(record => record.n === 'example.fixedBy')
     expect(fixedBy && 'v' in fixedBy ? fixedBy.v : undefined).toHaveLength(12)
-    expect(await validateMicroSBOM(doc, HOST)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(doc), HOST)).toEqual([])
     const read = await MicroSBOMOverlays.load(doc, identity, HOST)
     expect(await read.encode()).toEqual(await overlays.encode())
   })
@@ -2591,7 +2590,7 @@ describe('Lists of items', () => {
       },
     )
     const doc = await (await composeMicroSBOMOverlays(LINES, identity, ...parts)).document()
-    expect(await validateMicroSBOM(doc, LINES)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(doc), LINES)).toEqual([])
     const read = await MicroSBOMOverlays.load(doc, identity, LINES)
     const guava = await packageIn(read.store, GUAVA)
     return (await read.store.numbering())
@@ -2650,7 +2649,7 @@ describe('defineGraphOverlayRegistry', () => {
     expect(
       (doc.o ?? []).map(record => record.n),
     ).toEqual(['example.either', 'example.either//count', 'example.either//text'])
-    expect(await validateMicroSBOM(doc, repeatable)).toEqual([])
+    expect(await validateMicroSBOM(JSON.stringify(doc), repeatable)).toEqual([])
     const read = await MicroSBOMOverlays.load(doc, identity, repeatable)
     expect(read.all('example.either', [await packageIn(read.store, GUAVA)])).toEqual(['seven', 7])
     expect(await read.document()).toEqual(doc)
@@ -2658,7 +2657,7 @@ describe('defineGraphOverlayRegistry', () => {
       ...doc,
       o: (doc.o ?? []).map(record => (record.n === 'example.either//count' ? { ...record, e: ['six'] } : record)),
     }
-    expect(await validateMicroSBOM(misplaced, repeatable)).toMatchObject([
+    expect(await validateMicroSBOM(JSON.stringify(misplaced), repeatable)).toMatchObject([
       { rule: 'O3', detail: expect.stringContaining('in an alternative not the first that accepts it') },
     ])
   })

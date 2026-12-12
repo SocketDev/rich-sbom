@@ -495,6 +495,11 @@ function documentOf(input: unknown): unknown {
   )
 }
 
+function textOf(input: unknown): string {
+  const text = isObject(input) ? input['text'] : undefined
+  return typeof text === 'string' ? text : JSON.stringify(documentOf(input))
+}
+
 function rulesOf(problems: readonly { rule: string }[]): string[] {
   return [...new Set(problems.map(({ rule }) => rule))]
 }
@@ -782,7 +787,7 @@ function describeError(error: unknown): string {
 
 export const SCENARIOS = {
   async validate(input: unknown) {
-    const problems = await validateMicroSBOM(documentOf(input), HOST, {
+    const problems = await validateMicroSBOM(textOf(input), HOST, {
       lockfileForm: !(isObject(input) && input['lockfileForm'] === false),
     })
     return { rules: rulesOf(problems) }
@@ -823,7 +828,7 @@ export const SCENARIOS = {
     const problems =
       isObject(input) && input['check'] === false
         ? undefined
-        : await validateMicroSBOM(JSON.parse(written), HOST)
+        : await validateMicroSBOM(written, HOST)
     return {
       nodes: composed.store.size,
       rules: problems && rulesOf(problems),
@@ -862,7 +867,7 @@ export const SCENARIOS = {
       const b = await generate(next)
       const textA = await text(a)
       const docA: unknown = JSON.parse(textA)
-      const rules = carried(rulesOf(await validateMicroSBOM(docA, HOST)))
+      const rules = carried(rulesOf(await validateMicroSBOM(textA, HOST)))
       if (rules.length) {
         failures.push(`written document breaks ${rules.join()}`)
         continue
@@ -883,7 +888,7 @@ export const SCENARIOS = {
         failures.push('composing a document with itself changes it')
       }
       const composedRules = carried(
-        rulesOf(await validateMicroSBOM(JSON.parse(ab), HOST)),
+        rulesOf(await validateMicroSBOM(ab, HOST)),
       )
       if (composedRules.length) {
         failures.push(`a composed document breaks ${composedRules.join()}`)
@@ -916,7 +921,7 @@ export const SCENARIOS = {
       for (let times = 1 + below(next, 3); times > 0; times--) {
         mutate(next, doc)
       }
-      const rules = await validateMicroSBOM(doc, HOST).then(
+      const rules = await validateMicroSBOM(JSON.stringify(doc), HOST).then(
         rulesOf,
         (error: unknown) => {
           if (error instanceof GraphTextError) {
@@ -967,7 +972,7 @@ export const SCENARIOS = {
             overlays,
           )
           const after = rulesOf(
-            await validateMicroSBOM(JSON.parse(await text(composed)), HOST),
+            await validateMicroSBOM(await text(composed), HOST),
           ).filter(rule => rule !== 'W13' || !carriesW13)
           if (after.length) {
             note('composition', new Error(`breaks ${after.join()}`))

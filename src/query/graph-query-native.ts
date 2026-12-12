@@ -168,6 +168,11 @@ export type NativeSingleMember = {
   readonly dependsOn: Int32Array
 }
 
+export type NativeValidateOptions = {
+  readonly lockfileForm: boolean
+  readonly itemBudget?: number
+}
+
 export type NativeOverlayPaths = {
   readonly name: string
   readonly subject: string
@@ -249,6 +254,17 @@ export type GraphQueryNative = {
   // Throws `error:` for registries of another spec than the store's, or an overlay declared
   // where its shared type is built in, or the reverse.
   NativeHeld: new (store: NativeStore, registry: NativeRegistry, builtIns: NativeRegistry) => NativeHeld
+  // Every rule's breaks in a document's JSON text, as `coreProblemsOf` reads it: the spec's own
+  // alone where they break, else its overlays' and, with `lockfileForm`, its extensions'. The
+  // text must not change until it settles. Throws `budget:<budget>` with the limit past a host
+  // budget, and refuses as `documentOverlaysOf` does.
+  validateOf(
+    spec: NativeSpec,
+    document: Uint8Array,
+    registry: NativeRegistry,
+    builtIns: NativeRegistry,
+    options: NativeValidateOptions,
+  ): Promise<NativeProblem[]>
   // The overlays a document's JSON text has records of. The text must not change until it
   // settles. Throws `text:` for text I-JSON refuses, `record:<rule>` for a broken header or
   // layout, `overlay:<rule>` with the overlay's name and detail as a JSON pair, and, at once,
