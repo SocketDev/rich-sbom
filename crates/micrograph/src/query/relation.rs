@@ -1817,11 +1817,10 @@ impl Relation {
         for pair in found {
             bound.add(&pair.count, pair.longest);
             partitions.push((pair.group, pair.partition))?;
-            let bytes = pair.count.heap_bytes();
+            held.release(pair.count.heap_bytes());
             if total {
                 totals.grow(work, |totals, held, _| totals.push(pair.count, held))?;
             }
-            held.release(bytes);
         }
         drop(held);
         bound.afforded(work)?;
