@@ -193,6 +193,19 @@ pub(crate) fn text_refused(problem: impl std::fmt::Display) -> Fail {
     Fail::Text(format!("Document text: {problem}"))
 }
 
+/// What `read` reads of the text, refused unless the text is one JSON value.
+pub(crate) fn whole<'de, T>(
+    text: &'de str,
+    read: impl FnOnce(
+        &mut serde_json::Deserializer<serde_json::de::StrRead<'de>>,
+    ) -> serde_json::Result<T>,
+) -> Done<T> {
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    read(&mut deserializer)
+        .and_then(|value| deserializer.end().map(|()| value))
+        .map_err(|problem| text_refused(format!("is no JSON: {problem}")))
+}
+
 // Where a string's closing quote is, and whether it has escapes; `None` for text
 // that is no JSON.
 fn string_end(json: &[u8], text: &str, mut at: usize) -> Result<Option<(usize, bool)>, String> {

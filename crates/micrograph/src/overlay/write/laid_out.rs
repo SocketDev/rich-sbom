@@ -122,6 +122,7 @@ pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
         overlays,
         trees,
         values: pool,
+        ..
     } = loaded;
     let mut kinds = ByKind::new();
     let mut held = Vec::new();

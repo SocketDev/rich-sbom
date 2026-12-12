@@ -7,6 +7,7 @@ use crate::overlay::error::OverlayError;
 use crate::overlay::ordered::Json;
 use crate::overlay::registry::{Declaration, Registry, name_break};
 use crate::overlay::types::{Type, ValueType, value_type};
+use crate::util::bytes::HeapBytes;
 use crate::util::js::compare_code_units;
 
 /// A declaration (§8): an overlay's, with a subject, else a named type's.
@@ -178,7 +179,21 @@ pub struct DeclarationMembers {
     pub unknown: Vec<(String, Json)>,
 }
 
+impl HeapBytes for DeclarationMembers {
+    fn heap_bytes(&self) -> usize {
+        self.known.heap_bytes() + self.unknown.heap_bytes()
+    }
+}
+
 impl DeclarationMembers {
+    /// The known and the unknown members, each as a JSON object's text.
+    pub fn texts(&self) -> (String, String) {
+        (
+            Json::Object(self.known.clone()).text(),
+            Json::Object(self.unknown.clone()).text(),
+        )
+    }
+
     fn get(&self, name: &str) -> Option<&Json> {
         self.known
             .iter()

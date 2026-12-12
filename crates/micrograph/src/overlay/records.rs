@@ -10,7 +10,8 @@ use crate::overlay::json::{Id, Pool, View};
 use crate::overlay::ordered::Json;
 use crate::overlay::owners::Owners;
 use crate::spec::{RecordBlock, Spec};
-use crate::work::{Done, Fail, error};
+use crate::util::i_json::whole;
+use crate::work::{Done, Fail};
 
 /// The declaration, chunk and overlay blocks of a document as written: each
 /// record by its index in its block, none where it is no object.
@@ -36,18 +37,19 @@ pub fn read_written(spec: &Spec, text: &str, pool: &mut Pool, kept: Kept) -> Don
         overlays: Vec::new(),
     };
     let mut failed = None;
-    let mut deserializer = serde_json::Deserializer::from_str(text);
-    let read = deserializer.deserialize_any(DocumentVisitor {
-        spec,
-        pool,
-        written: &mut written,
-        failed: &mut failed,
-        kept,
+    let read = whole(text, |deserializer| {
+        deserializer.deserialize_any(DocumentVisitor {
+            spec,
+            pool,
+            written: &mut written,
+            failed: &mut failed,
+            kept,
+        })
     });
     if let Some(fail) = failed {
         return Err(fail);
     }
-    read.or_else(|problem| error(format!("The document is no JSON: {problem}")))?;
+    read?;
     Ok(written)
 }
 
@@ -177,6 +179,8 @@ pub struct ChunkRecord {
 /// `graphOverlayRecords`: a document's records, each named by its owner's key.
 pub struct OverlayRecords {
     pub declarations: Vec<(usize, Arc<Declared>)>,
+    /// Each declaration record's members, by its index in the block.
+    pub members: Vec<(usize, DeclarationMembers)>,
     /// By key, in the order their first records are; each record's members by name.
     pub scoped: Vec<(String, Vec<Members>)>,
     pub chunks: HashMap<usize, ChunkRecord>,
@@ -341,6 +345,7 @@ pub fn overlay_records(
     }
     Ok(OverlayRecords {
         declarations,
+        members,
         scoped,
         chunks,
     })

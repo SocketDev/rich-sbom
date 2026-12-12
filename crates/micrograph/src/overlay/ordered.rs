@@ -4,6 +4,7 @@ use std::fmt;
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::overlay::json::write_string;
+use crate::util::bytes::HeapBytes;
 use crate::util::js::{compare_code_units, number};
 
 /// A JSON value with its objects' members in the order `JSON.parse` gives
@@ -16,6 +17,17 @@ pub enum Json {
     String(String),
     Array(Vec<Json>),
     Object(Vec<(String, Json)>),
+}
+
+impl HeapBytes for Json {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Json::String(text) => text.heap_bytes(),
+            Json::Array(items) => items.heap_bytes(),
+            Json::Object(members) => members.heap_bytes(),
+            Json::Null | Json::Bool(_) | Json::Number(_) => 0,
+        }
+    }
 }
 
 impl Json {

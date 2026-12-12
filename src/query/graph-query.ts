@@ -8,6 +8,7 @@ import type {
   NativeListOptions,
   NativeChunk,
   NativeCursor,
+  NativeOverlayValues,
   NativeQueryChunk,
   NativeQueryValue,
   NativeSubjectSet,
@@ -504,6 +505,8 @@ export type GraphOverlayView = {
   readonly revision: number
   subjectOf(name: string): string | undefined
   forEachText(name: string, visit: (positions: readonly number[], text: string) => void): Promise<void>
+  /** @internal Values the engine read itself, which `forEachText` would visit; none to visit them. */
+  engineValues?(name: string): Promise<NativeOverlayValues | undefined>
 }
 
 export type GraphQueryHost = {
@@ -1086,6 +1089,12 @@ export class GraphQueryEngine {
     const { revision } = overlays
     for (const name of names) {
       if (this.sent.get(name) === revision) {
+        continue
+      }
+      const read = await overlays.engineValues?.(name)
+      if (read) {
+        this.engine.overlayValuesOf(name, read)
+        this.sent.set(name, revision)
         continue
       }
       const starts = [0]

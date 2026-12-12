@@ -3,6 +3,7 @@
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod held;
+pub mod loaded;
 pub mod lockfile;
 pub mod overlay;
 
@@ -284,6 +285,14 @@ impl NativeEngine {
     #[napi]
     pub fn overlay_revision(&self, revision: f64) {
         locked(&self.overlays).revision = revision;
+    }
+
+    /// One overlay's values as read from a document.
+    #[napi]
+    pub fn overlay_values_of(&self, name: String, values: &loaded::NativeOverlayValues) {
+        locked(&self.overlays)
+            .values
+            .insert(name, values.values.clone());
     }
 
     /// One overlay's subject paths and canonical value texts, in the host's order.

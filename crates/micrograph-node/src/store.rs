@@ -42,7 +42,7 @@ fn writing<T>(held: &Mutex<Held>, write: impl FnOnce(&mut Store) -> Done<T>) -> 
 }
 
 // The lock is held only to take the prefix; reading it waits for no write.
-fn prefix(held: &Mutex<Held>, size: u32) -> napi::Result<Prefix> {
+pub(crate) fn prefix(held: &Mutex<Held>, size: u32) -> napi::Result<Prefix> {
     let held = locked(held);
     unbroken(&held)?;
     held.store.prefix(size as usize).map_err(thrown)
@@ -85,6 +85,21 @@ pub struct NativeNumbering {
 }
 
 impl NativeNumbering {
+    /// The numbering, refused unless it numbers `store`'s nodes.
+    pub(crate) fn of_store(&self, store: &Shared) -> napi::Result<&Arc<Numbering>> {
+        if !Weak::ptr_eq(&self.store.0, &Arc::downgrade(store)) {
+            return Err(invalid(
+                "The numbering numbers another store's nodes".into(),
+            ));
+        }
+        Ok(&self.numbering)
+    }
+
+    /// How many nodes it numbers, and the store's roll-backs when it did.
+    pub(crate) fn extent(&self) -> (usize, usize) {
+        (self.size, self.cuts)
+    }
+
     fn of(store: StoreToken, prefix: &Prefix, numbering: Arc<Numbering>) -> Self {
         let order = numbering.order(prefix.spec()).collect();
         NativeNumbering::ordered(store, prefix, numbering, order)
@@ -579,8 +594,15 @@ impl<T: Settled> StoreTask<T> {
         store: &NativeStore,
         work: impl FnOnce(&Mutex<Held>) -> napi::Result<T> + Send + 'static,
     ) -> AsyncTask<StoreTask<T>> {
+        StoreTask::of(store.held.clone(), work)
+    }
+
+    pub(crate) fn of(
+        held: Shared,
+        work: impl FnOnce(&Mutex<Held>) -> napi::Result<T> + Send + 'static,
+    ) -> AsyncTask<StoreTask<T>> {
         AsyncTask::new(StoreTask {
-            held: store.held.clone(),
+            held,
             work: Some(Box::new(work)),
         })
     }

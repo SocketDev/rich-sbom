@@ -469,7 +469,7 @@ fn load_answer(
     };
     let loaded = load_overlays(
         spec.clone(),
-        document,
+        document.as_bytes(),
         Arc::new(records),
         registry,
         built_ins.clone(),
@@ -536,7 +536,7 @@ fn rewritten_answer(
     let records = Records::parse(spec, document.as_bytes()).map_err(unexpected)?;
     let mut loaded = load_overlays(
         spec.clone(),
-        document,
+        document.as_bytes(),
         Arc::new(records),
         registry,
         built_ins.clone(),

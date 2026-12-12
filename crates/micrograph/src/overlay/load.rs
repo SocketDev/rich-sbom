@@ -6,6 +6,7 @@ use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::graph::records::Records;
 use crate::overlay::chunks::{BEFORE_ALL, ITEM_FLOOR, ITEMS_PER_VALUE, RecordReader, chunk_spot};
+use crate::overlay::declarations::DeclarationMembers;
 use crate::overlay::error::{OverlayError, Read, Refusal, refused};
 use crate::overlay::forms::{
     Column, FormRecord, Member, Reading, column_width, is_position, read_form,
@@ -22,8 +23,9 @@ use crate::overlay::trees::{TreeMeter, Trees};
 use crate::overlay::types::{Type, ValueType};
 use crate::spec::Spec;
 use crate::util::bytes::HeapBytes;
+use crate::util::i_json::{text_break, whole};
 use crate::util::js::number;
-use crate::work::{Done, error};
+use crate::work::{Done, Fail};
 
 pub use crate::overlay::records::Members;
 
@@ -92,9 +94,9 @@ pub fn json_values(text: &str) -> Done<f64> {
     }
 
     let mut count = 0.0;
-    let mut deserializer = serde_json::Deserializer::from_str(text);
-    serde::de::DeserializeSeed::deserialize(Count(&mut count), &mut deserializer)
-        .or_else(|problem| error(format!("The document is no JSON: {problem}")))?;
+    whole(text, |deserializer| {
+        serde::de::DeserializeSeed::deserialize(Count(&mut count), deserializer)
+    })?;
     Ok(count)
 }
 
@@ -507,6 +509,73 @@ pub struct LoadedOverlay {
     pub repeatable: bool,
     pub records: Vec<LoadedRecord>,
     pub valued: usize,
+    depth: usize,
+    // Each record by its scope, and the lengths scopes have, shortest first.
+    scopes: HashMap<Box<[i32]>, usize>,
+    lengths: Vec<usize>,
+    // The records whose scope is one subject's path, by the path's scope.
+    singles: HashMap<Box<[i32]>, Vec<usize>>,
+}
+
+impl LoadedOverlay {
+    fn new(
+        (key, kind, repeatable, records): ReadOverlay,
+        depth: usize,
+        valued: usize,
+    ) -> LoadedOverlay {
+        let mut scopes = HashMap::default();
+        let mut lengths = Vec::new();
+        let mut singles: HashMap<Box<[i32]>, Vec<usize>> = HashMap::default();
+        for (at, LoadedRecord { scope, .. }) in records.iter().enumerate() {
+            scopes.insert(scope.as_slice().into(), at);
+            if !lengths.contains(&scope.len()) {
+                lengths.push(scope.len());
+            }
+            if let Some((_, above)) = scope.split_last().filter(|_| scope.len() == depth) {
+                singles.entry(above.into()).or_default().push(at);
+            }
+        }
+        lengths.sort_unstable();
+        LoadedOverlay {
+            key,
+            kind,
+            repeatable,
+            records,
+            valued,
+            depth,
+            scopes,
+            lengths,
+            singles,
+        }
+    }
+
+    // The record whose scope `path` starts with.
+    fn covering(&self, path: &[i32]) -> Option<&LoadedRecord> {
+        self.lengths
+            .iter()
+            .take_while(|&&length| length <= path.len())
+            .find_map(|&length| self.scopes.get(&path[..length]))
+            .map(|&at| &self.records[at])
+    }
+
+    fn values_of(&self, pool: &Pool, reading: &Reading, k: usize) -> Vec<Id> {
+        held(self.repeatable, pool, &reading.listed[k]).to_vec()
+    }
+}
+
+fn overlay_at(overlays: &[LoadedOverlay], at: usize) -> Read<&LoadedOverlay> {
+    overlays
+        .get(at)
+        .ok_or_else(|| Fail::Error(format!("No overlay at {at}")).into())
+}
+
+/// The values a subject's `value` holds: a repeatable overlay's each, in
+/// canonical order.
+pub fn held<'a>(repeatable: bool, pool: &'a Pool, value: &'a Id) -> &'a [Id] {
+    match repeatable {
+        true => pool.as_array(*value).unwrap_or(&[]),
+        false => std::slice::from_ref(value),
+    }
 }
 
 /// A document's overlays as read: each record in its form over the values
@@ -516,23 +585,27 @@ pub struct Loaded {
     pub values: Pool,
     pub overlays: Vec<LoadedOverlay>,
     pub trees: Trees,
+    /// Each declaration record's members, by its index in the block.
+    pub declarations: Vec<(usize, DeclarationMembers)>,
 }
 
-/// `GraphOverlays.read`: the registry's overlays by their names, every other
-/// declared or built-in one by its key; refuses the first record the overlay
+/// A document's overlays over the nodes `records` numbers as the document
+/// does: the registry's by their names, every other declared or built-in one
+/// by its key; refuses text I-JSON refuses and the first record the overlay
 /// checks refuse.
 pub fn load(
     spec: Arc<Spec>,
-    text: &str,
+    json: &[u8],
     records: Arc<Records>,
     registry: &Registry,
     built_ins: impl Into<Arc<Registry>>,
     options: LoadOptions,
 ) -> Read<Loaded> {
+    let text = text_break(json)?;
     let Document {
         owners,
         mut pool,
-        records: overlay,
+        records: mut overlay,
     } = read_document(&spec, text, registry, built_ins, Kept::Whole)?.map_err(Refusal::Overlay)?;
     let budget = match options.item_budget {
         Some(budget) => budget,
@@ -551,6 +624,7 @@ pub fn load(
     let mut overlays = Vec::with_capacity(read.len());
     for (key, kind, repeatable, mut loaded) in read {
         let mut valued = 0;
+        let depth = trees.depth(&kind)?;
         for LoadedRecord { reading, .. } in &mut loaded {
             let mut used = vec![false; reading.listed.len()];
             for &k in &reading.used {
@@ -573,13 +647,11 @@ pub fn load(
             reading.shrink_to_fit();
             valued += reading.valued;
         }
-        overlays.push(LoadedOverlay {
-            key,
-            kind,
-            repeatable,
-            records: loaded,
+        overlays.push(LoadedOverlay::new(
+            (key, kind, repeatable, loaded),
+            depth,
             valued,
-        });
+        ));
     }
     drop(pool);
     values.shrink_to_fit();
@@ -588,6 +660,7 @@ pub fn load(
         values,
         overlays,
         trees,
+        declarations: std::mem::take(&mut overlay.members),
     })
 }
 
@@ -656,45 +729,92 @@ fn read_overlays(
     Ok(loaded)
 }
 
+/// Visits a subject's path and value, given the pool the value is in.
+pub type Visit<'a> = dyn FnMut(&Pool, &[i32], Id) -> Read<()> + 'a;
+
 impl Loaded {
     pub fn overlay(&self, key: &str) -> Option<&LoadedOverlay> {
         self.overlays.iter().find(|overlay| overlay.key == key)
     }
 
+    /// The index in `overlays` of the overlay `key` names.
+    pub fn index(&self, key: &str) -> Option<usize> {
+        self.overlays.iter().position(|overlay| overlay.key == key)
+    }
+
+    /// The overlay at `at`, refused where there is none.
+    pub fn overlay_at(&self, at: usize) -> Read<&LoadedOverlay> {
+        overlay_at(&self.overlays, at)
+    }
+
     /// Each subject's path and value as read, in walk order.
     pub fn each(&mut self, key: &str, visit: &mut dyn FnMut(&[i32], Id) -> Read<()>) -> Read<()> {
-        let Some(at) = self.overlays.iter().position(|overlay| overlay.key == key) else {
-            return Ok(());
-        };
-        let overlay = &self.overlays[at];
+        match self.index(key) {
+            Some(at) => self.each_at(at, &mut |_, path, value| visit(path, value)),
+            None => Ok(()),
+        }
+    }
+
+    /// Like `each`, for the overlay at `at`, with the pool its values are in.
+    pub fn each_at(&mut self, at: usize, visit: &mut Visit<'_>) -> Read<()> {
+        let overlay = overlay_at(&self.overlays, at)?;
         for LoadedRecord { scope, reading } in &overlay.records {
             for position in reading.positions() {
                 let Some(k) = reading.index_at(position) else {
                     continue;
                 };
                 let path = self.trees.path_at(&overlay.kind, scope, position)?;
-                visit(&path, reading.listed[k])?;
+                visit(&self.values, &path, reading.listed[k])?;
             }
         }
         Ok(())
     }
 
-    /// A subject's value as read, if it has one.
-    pub fn value_at(&mut self, key: &str, path: &[i32]) -> Read<Option<Id>> {
-        let Some(at) = self.overlays.iter().position(|overlay| overlay.key == key) else {
+    /// The values of the subject `path` names, by positions, of the overlay
+    /// at `at`: a repeatable overlay's each, in canonical order; none for no value.
+    pub fn values(&mut self, at: usize, path: &[i32]) -> Read<Option<Vec<Id>>> {
+        let overlay = overlay_at(&self.overlays, at)?;
+        if path.len() != overlay.depth {
+            return Ok(None);
+        }
+        let Some(LoadedRecord { scope, reading }) = overlay.covering(path) else {
             return Ok(None);
         };
-        let overlay = &self.overlays[at];
-        for LoadedRecord { scope, reading } in &overlay.records {
-            if !path.starts_with(scope) {
-                continue;
-            }
-            let Some(position) = self.trees.offset(&overlay.kind, scope, path)? else {
-                return Ok(None);
-            };
-            return Ok(reading.index_at(position).map(|k| reading.listed[k]));
+        let Some(position) = self.trees.offset(&overlay.kind, scope, path)? else {
+            return Ok(None);
+        };
+        Ok(reading
+            .index_at(position)
+            .map(|k| overlay.values_of(&self.values, reading, k)))
+    }
+
+    /// The subjects under the scope `prefix`, one level short of a path, of
+    /// the overlay at `at`: each one's last position and its values, in walk order.
+    pub fn under(&mut self, at: usize, prefix: &[i32]) -> Read<Vec<(i32, Vec<Id>)>> {
+        let mut found = Vec::new();
+        let overlay = overlay_at(&self.overlays, at)?;
+        if prefix.len() + 1 != overlay.depth {
+            return Ok(found);
         }
-        Ok(None)
+        let Some(LoadedRecord { scope, reading }) = overlay.covering(prefix) else {
+            for &at in overlay.singles.get(prefix).map_or(&[][..], Vec::as_slice) {
+                let LoadedRecord { scope, reading } = &overlay.records[at];
+                if let (Some(&last), Some(k)) = (scope.last(), reading.index_at(0.0)) {
+                    found.push((last, overlay.values_of(&self.values, reading, k)));
+                }
+            }
+            return Ok(found);
+        };
+        let Some(base) = self.trees.offset(&overlay.kind, scope, prefix)? else {
+            return Ok(found);
+        };
+        let children = self.trees.children(&overlay.kind, prefix)?;
+        for (offset, &child) in children.iter().enumerate() {
+            if let Some(k) = reading.index_at(base + offset as f64) {
+                found.push((child, overlay.values_of(&self.values, reading, k)));
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -702,6 +822,7 @@ impl Loaded {
 impl HeapBytes for Loaded {
     fn heap_bytes(&self) -> usize {
         self.values.heap_bytes()
+            + self.declarations.heap_bytes()
             + self.overlays.capacity() * size_of::<LoadedOverlay>()
             + self
                 .overlays
@@ -709,6 +830,9 @@ impl HeapBytes for Loaded {
                 .map(|overlay| {
                     overlay.key.heap_bytes()
                         + overlay.kind.heap_bytes()
+                        + overlay.scopes.heap_bytes()
+                        + overlay.lengths.heap_bytes()
+                        + overlay.singles.heap_bytes()
                         + overlay.records.capacity() * size_of::<LoadedRecord>()
                         + overlay
                             .records

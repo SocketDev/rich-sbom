@@ -26,6 +26,7 @@ export type NativeEngine = {
   overlayKinds(kinds: Record<string, string>): void
   overlayRevision(revision: number): void
   overlayValues(name: string, starts: Uint32Array, paths: Int32Array, texts: string[]): void
+  overlayValuesOf(name: string, values: NativeOverlayValues): void
   compile(node: string, limits: string | null): { readonly sort: string; readonly params: string[] }
   start(node: string, params: string[], options: string): Promise<NativeCursor>
   defaultMemoryLimit(): number
@@ -221,6 +222,42 @@ export type NativeHeld = {
   document(): Promise<string>
 }
 
+export type NativeLoadOptions = {
+  readonly treeBudget?: number
+  readonly itemBudget?: number
+}
+
+export type NativeLoadedOverlay = {
+  readonly key: string
+  readonly name: string
+  readonly subject: string
+  readonly repeatable: boolean
+  readonly registered: boolean
+  // Index in the declaration block; none for a built-in.
+  readonly declaration?: number
+}
+
+// A declaration record's members as JSON objects' text: the block's keys' by name, others' by key.
+export type NativeDeclarationMembers = { readonly at: number; readonly known: string; readonly unknown: string }
+
+declare const overlayValuesBrand: unique symbol
+
+// An overlay's values as `NativeEngine.overlayValuesOf` takes them: a handle with no members of its own.
+export type NativeOverlayValues = { readonly [overlayValuesBrand]: never }
+
+// Overlays by their index in `overlays`, subjects by their path of nodes. Each refuses with
+// `error:` once the store drops nodes they were read for, and with `budget:treeBudget` past the
+// tree budget a lookup lists trees for.
+export type NativeLoaded = {
+  overlays(): NativeLoadedOverlay[]
+  declarations(): NativeDeclarationMembers[]
+  size(overlay: number): number
+  values<T>(overlay: number, path: Int32Array): T[] | null
+  under<T>(overlay: number, prefix: Int32Array): { readonly nodes: Int32Array; readonly values: T[][] }
+  paths(overlay: number): Promise<Int32Array>
+  overlayValues(overlay: number, numbering: NativeNumbering): Promise<NativeOverlayValues>
+}
+
 export type GraphQueryNative = {
   version(): string
   queryRules(): string[]
@@ -275,6 +312,17 @@ export type GraphQueryNative = {
     registry: NativeRegistry,
     builtIns: NativeRegistry,
   ): Promise<NativeDocumentOverlays>
+  // For the first `size` nodes of `store`, which loaded them from the document and has not
+  // changed since. The text must not change until it settles. Refuses as `documentOverlaysOf`
+  // does, and with `budget:<budget>` and the limit past a host budget.
+  loadOverlaysOf(
+    store: NativeStore,
+    size: number,
+    document: Uint8Array,
+    registry: NativeRegistry,
+    builtIns: NativeRegistry,
+    options: NativeLoadOptions,
+  ): Promise<NativeLoaded>
 }
 
 // A set or universe of a native answer, by its index in the run's handles.

@@ -8,7 +8,7 @@ import { FAILUREACCESS, example } from '../helpers/test-domain.js'
 import { NATIVE, documentText, listedResult, listedValue, queryEngine } from '../helpers/test-query.js'
 import { identity, microSBOMOf, randomModules } from '../helpers/test-utils.js'
 
-import type { NativeCursor, NativeEngine, NativeSpec } from '../../src/query/graph-query-native.js'
+import type { NativeCursor, NativeEngine, NativeOverlayValues, NativeSpec } from '../../src/query/graph-query-native.js'
 import type {
   GraphQueryChunk,
   GraphQueryEnd,
@@ -140,6 +140,9 @@ function counted(largestBytes?: number): {
     }
     overlayValues(name: string, starts: Uint32Array, paths: Int32Array, texts: string[]): void {
       this.#engine.overlayValues(name, starts, paths, texts)
+    }
+    overlayValuesOf(name: string, values: NativeOverlayValues): void {
+      this.#engine.overlayValuesOf(name, values)
     }
     compile(node: string, limits: string | null): { readonly sort: string; readonly params: string[] } {
       return this.#engine.compile(node, limits)
