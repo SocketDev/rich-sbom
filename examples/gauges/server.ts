@@ -29,8 +29,8 @@ const MiB = 2 ** 20
 export const PRESETS: readonly Preset[] = [
   { name: 'count, 60 rows', query: 'count', rows: 60, tighter: {} },
   { name: 'count, 120 rows', query: 'count', rows: 120, tighter: {} },
-  { name: 'count, 240 rows', query: 'count', rows: 240, tighter: {} },
-  { name: 'count, 120 rows, 2M steps', query: 'count', rows: 120, tighter: { budget: 2_000_000 } },
+  { name: 'shortest 1000, 120 rows', query: 'shortest 1000', rows: 120, tighter: {} },
+  { name: 'count, 240 rows, 500k steps', query: 'count', rows: 240, tighter: { budget: 500_000 } },
   { name: 'count, 240 rows, 1 MiB', query: 'count', rows: 240, tighter: { memoryLimit: MiB } },
   { name: 'shortest 1000, 60 rows, 2M steps', query: 'shortest 1000', rows: 60, tighter: { budget: 2_000_000 } },
 ]

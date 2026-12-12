@@ -1,11 +1,13 @@
+mod counting;
 mod dropped;
 mod lister;
 
 use std::sync::Arc;
 
+use counting::PairCount;
 pub use dropped::Dropped;
 
-use crate::query::counts::{Count, Counts, MAX_SAFE_INTEGER, affords, sized};
+use crate::query::counts::{Count, Counts, affords, sized};
 use crate::query::hits::{Components, Lists};
 use crate::query::members::{Entry, enter_of, entered_from};
 use crate::query::model::{Model, components_of, reverse_of};
@@ -286,8 +288,6 @@ impl HeapBytes for BuiltBlock {
     }
 }
 
-type Tally = Vec<(i32, i32, Count, usize)>;
-
 pub type Near = fn(&Relation, Option<f64>, &mut Work) -> Done<(Vec<i32>, Ticket)>;
 
 type SpannedGraph = (Vec<(i32, i32)>, Vec<(usize, usize)>);
@@ -489,29 +489,6 @@ pub struct Why {
 }
 
 type Partition<'a> = (Option<i32>, &'a [(i32, i32)]);
-
-struct Below {
-    own: Vec<u64>,
-    count: Vec<Count>,
-    longest: Vec<usize>,
-    held: Ticket,
-    limbs: usize,
-}
-
-impl Below {
-    const PER_STATE: usize = size_of::<u64>() + size_of::<Count>() + size_of::<usize>();
-
-    fn new(size: usize, work: &mut Work) -> Done<Below> {
-        let held = work.take(size * Self::PER_STATE)?;
-        Ok(Below {
-            own: vec![0; size],
-            count: vec![Count::zero(); size],
-            longest: vec![0; size],
-            held,
-            limbs: 0,
-        })
-    }
-}
 
 pub struct Reach {
     pub source: i32,
@@ -1009,118 +986,37 @@ impl Relation {
             .tally(work)?
             .0
             .into_iter()
-            .map(|(source, target, count, _)| (source, target, count))
+            .map(|pair| {
+                let (source, target) = self.ids(&pair);
+                (source, target, pair.count)
+            })
             .collect())
     }
 
-    // Per source and target with a path, the count of its paths and the most states one has.
-    fn tally(&self, work: &mut Work) -> Done<(Tally, Ticket)> {
-        let mut scratch = work.ticket();
-        let ending = self.ending(&mut scratch, work)?;
-        let mut below = Below::new(self.leaving.count(), work)?;
-        let mut found = Vec::new();
-        let mut held = work.ticket();
-        for target in &self.targets {
-            let ending = &ending[target];
-            if ending.is_empty() {
-                continue;
-            }
-            self.below_counts(ending, &mut below, work)?;
-            for (source, roots) in &self.roots {
-                let (total, most) = self.paths_from(roots, &below, work)?;
-                if !total.is_zero() {
-                    held.room(&mut found, 1)?;
-                    held.add(total.heap_bytes())?;
-                    found.push((*source, *target, total, most));
-                }
-            }
-        }
-        found.sort_unstable_by_key(|&(source, target, _, _)| (source, target));
+    fn ids(&self, pair: &PairCount) -> (i32, i32) {
+        (
+            self.roots[pair.partition as usize].0,
+            self.targets[pair.group as usize],
+        )
+    }
+
+    // Per source and target with a path, by source and target, the count of its paths and the
+    // most states one has.
+    fn tally(&self, work: &mut Work) -> Done<(Vec<PairCount>, Ticket)> {
+        let _lists = work.take(
+            self.roots.len() * size_of::<&[(i32, i32)]>()
+                + self.targets.len() * size_of::<&[i32]>(),
+        )?;
+        let partitions: Vec<&[(i32, i32)]> = self
+            .roots
+            .iter()
+            .map(|(_, roots)| roots.as_slice())
+            .collect();
+        let groups: Vec<&[i32]> = self.targets.chunks(1).collect();
+        let (mut found, held) = self.tallied(&partitions, &groups, work)?;
+        charge_sort(found.len(), work)?;
+        found.sort_unstable_by_key(|pair| (pair.partition, pair.group));
         Ok((found, held))
-    }
-
-    fn ending(&self, held: &mut Ticket, work: &mut Work) -> Done<FxMap<i32, Vec<usize>>> {
-        let mut ending: FxMap<i32, Vec<usize>> = FxMap::default();
-        held.room(&mut ending, self.targets.len())?;
-        ending.extend(self.targets.iter().map(|&target| (target, Vec::new())));
-        work.steps(self.nodes.len())?;
-        for (at, node) in self.nodes.iter().enumerate() {
-            if let Some(ending) = ending.get_mut(node) {
-                held.room(ending, 1)?;
-                ending.push(self.component(at as i32));
-            }
-        }
-        Ok(ending)
-    }
-
-    fn below_counts(&self, ending: &[usize], below: &mut Below, work: &mut Work) -> Done<()> {
-        let Below {
-            own,
-            count,
-            longest,
-            held,
-            limbs,
-        } = below;
-        own.fill(0);
-        for &component in ending {
-            own[component] += 1;
-        }
-        for component in 0..self.leaving.count() {
-            work.one()?;
-            let (summed, small) = self.leaving.of(component as i32).iter().fold(
-                (0, Some(own[component])),
-                |(summed, small), &to| match &count[to as usize] {
-                    Count::Small(value) => (
-                        summed + 1,
-                        small
-                            .map(|small| small + value)
-                            .filter(|&sum| sum <= MAX_SAFE_INTEGER),
-                    ),
-                    big => (summed + big.words(), None),
-                },
-            );
-            if small.is_none() {
-                // A sum has at most a word more than its addends together; two live while adding.
-                held.add(2 * (summed + 2) * size_of::<u64>())?;
-            }
-            let mut total = Count::Small(own[component]);
-            let mut below = 0;
-            for &to in self.leaving.of(component as i32) {
-                let to = to as usize;
-                work.steps(count[to].words())?;
-                total = total.add(&count[to]);
-                if !count[to].is_zero() {
-                    below = below.max(longest[to]);
-                }
-            }
-            longest[component] = if total.is_zero() {
-                0
-            } else {
-                self.components.members.of(component as i32).len() + below
-            };
-            *limbs = *limbs + total.heap_bytes() - count[component].heap_bytes();
-            count[component] = total;
-            held.shrink(count.len() * Below::PER_STATE + *limbs);
-        }
-        Ok(())
-    }
-
-    fn paths_from(
-        &self,
-        roots: &[(i32, i32)],
-        below: &Below,
-        work: &mut Work,
-    ) -> Done<(Count, usize)> {
-        let mut total = Count::zero();
-        let mut most = 0;
-        for &(_, root) in roots {
-            let component = self.component(root);
-            let count = &below.count[component];
-            work.steps(count.words())?;
-            total = total.add(count);
-            most = most.max(below.longest[component]);
-        }
-        Ok((total, most))
     }
 
     /// Visits each walked source and node of a root state that starts a path.
@@ -1771,7 +1667,9 @@ impl Relation {
         let mut items = Held::with_capacity(tally.len(), work)?;
         let mut sources = Held::new(work);
         let mut counts = Counted::new(Counts::default(), work)?;
-        for (source, target, count, _) in tally {
+        for pair in tally {
+            let (source, target) = self.ids(&pair);
+            let count = pair.count;
             if sources.last().is_none_or(|&(last, _)| last != source) {
                 sources.push((source, 0))?;
             }
@@ -1822,7 +1720,7 @@ impl Relation {
     pub fn shortest(&self, cap: usize, work: &mut Work) -> Done<Chained<(i32, i32)>> {
         let (tally, tallied) = self.tally(work)?;
         afford(
-            tally.iter().map(|(_, _, count, longest)| (count, *longest)),
+            tally.iter().map(|pair| (&pair.count, pair.longest)),
             cap,
             work,
         )?;
@@ -1830,7 +1728,10 @@ impl Relation {
         let pairs = || -> Vec<(i32, i32)> {
             tally
                 .iter()
-                .map(|&(source, target, _, _)| (target, source))
+                .map(|pair| {
+                    let (source, target) = self.ids(pair);
+                    (target, source)
+                })
                 .collect()
         };
         let mut pairs = Counted::build(tally.len() * size_of::<(i32, i32)>(), pairs, work)?;
@@ -1877,7 +1778,6 @@ impl Relation {
         work: &mut Work,
     ) -> Done<Why> {
         let mut scratch = work.ticket();
-        let ending = self.ending(&mut scratch, work)?;
         let mut merged = Vec::new();
         let sources: Vec<Partition> = if by_source {
             scratch.add(self.roots.len() * size_of::<Partition>())?;
@@ -1899,43 +1799,31 @@ impl Relation {
             merged.dedup();
             vec![(None, merged.as_slice())]
         };
-        let mut below = Below::new(self.leaving.count(), work)?;
-        let mut ends = Vec::new();
+        let lists = work.take(
+            sources.len() * size_of::<&[(i32, i32)]>() + packages.len() * size_of::<&[i32]>(),
+        )?;
+        let partitions: Vec<&[(i32, i32)]> = sources.iter().map(|&(_, roots)| roots).collect();
+        let groups: Vec<&[i32]> = packages
+            .iter()
+            .map(|&(_, dependencies)| dependencies)
+            .collect();
+        let (mut found, mut held) = self.tallied(&partitions, &groups, work)?;
+        drop((partitions, groups, lists));
+        charge_sort(found.len(), work)?;
+        found.sort_unstable_by_key(|pair| (pair.group, pair.partition));
         let mut partitions: Held<(u32, u32)> = Held::new(work);
         let mut totals = Counted::new(Counts::default(), work)?;
         let mut bound = Bound::new(cap);
-        for (package, &(_, dependencies)) in packages.iter().enumerate() {
-            work.steps(dependencies.len())?;
-            ends.clear();
-            let ending_here = dependencies
-                .iter()
-                .filter_map(|dependency| ending.get(dependency))
-                .map(Vec::len)
-                .sum();
-            scratch.room(&mut ends, ending_here)?;
-            ends.extend(
-                dependencies
-                    .iter()
-                    .filter_map(|dependency| ending.get(dependency))
-                    .flatten(),
-            );
-            if ends.is_empty() {
-                continue;
+        for pair in found {
+            bound.add(&pair.count, pair.longest);
+            partitions.push((pair.group, pair.partition))?;
+            let bytes = pair.count.heap_bytes();
+            if total {
+                totals.grow(work, |totals, held, _| totals.push(pair.count, held))?;
             }
-            self.below_counts(&ends, &mut below, work)?;
-            for (source, &(_, roots)) in sources.iter().enumerate() {
-                let (count, longest) = self.paths_from(roots, &below, work)?;
-                if count.is_zero() {
-                    continue;
-                }
-                bound.add(&count, longest);
-                partitions.push((package as u32, source as u32))?;
-                if total {
-                    totals.grow(work, |totals, held, _| totals.push(count, held))?;
-                }
-            }
+            held.release(bytes);
         }
-        drop(below);
+        drop(held);
         bound.afforded(work)?;
         let apart = targets_disjoint(packages, &partitions, work)?;
         let mut shared = Shared::new(self, work)?;

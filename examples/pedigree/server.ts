@@ -23,7 +23,6 @@ const LIMITS = { budget: 50_000_000, timeLimitMs: 2_000, memoryLimit: 128 * 2 **
 
 const CENTRE = Q.named('person', 'id', Q.param('person'))
 const ANCESTOR = Q.named('person', 'id', Q.param('ancestor'))
-// A count is linear in the graph per target (query language §4.4), so it asks only for the ancestors the fan shows.
 const SHOWN = (rings: number) => Q.paths('descent', CENTRE, Q.steps('descent', CENTRE, rings))
 const LINES = Q.paths('descent', CENTRE, ANCESTOR).shortest(LINES_K)
 
