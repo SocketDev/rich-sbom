@@ -55,14 +55,6 @@ function literalKey(name: string): string {
   return name === '__proto__' ? `[${quoted(name)}]` : key(name)
 }
 
-function constantOf(constants: ReadonlyMap<string, string>, name: string): string {
-  const constant = constants.get(name)
-  if (constant === undefined) {
-    throw new Error(`No named type ${name} is declared`)
-  }
-  return constant
-}
-
 function access(name: string): string {
   return key(name) === name ? `.${name}` : `[${quoted(name)}]`
 }
@@ -427,20 +419,20 @@ export function graphTypesSource(
   return parts.join('\n')
 }
 
-function declarationSource(type: GraphValueType, constants: ReadonlyMap<string, string>, indent: string): string {
+function declarationSource(type: GraphValueType, constantOf: (name: string) => string, indent: string): string {
   const inner = `${indent}  `
   const members = (entries: Iterable<readonly [string, GraphValueType]>) =>
-    `{\n${[...entries].map(([name, member]) => `${inner}  ${literalKey(name)}: ${declarationSource(member, constants, `${inner}  `)},\n`).join('')}${inner}}`
+    `{\n${[...entries].map(([name, member]) => `${inner}  ${literalKey(name)}: ${declarationSource(member, constantOf, `${inner}  `)},\n`).join('')}${inner}}`
   switch (type.type) {
     case 'ref':
     case 'shared':
-      return `{ type: ${quoted(type.type)}, name: ${quoted(type.name)}, value: ${constantOf(constants, type.name)} }`
+      return `{ type: ${quoted(type.type)}, name: ${quoted(type.name)}, value: ${constantOf(type.name)} }`
     case 'enum':
       return `{ type: 'enum', values: [${type.values.map(quoted).join(', ')}] }`
     case 'map':
-      return `{ type: 'map', values: ${declarationSource(type.values, constants, indent)} }`
+      return `{ type: 'map', values: ${declarationSource(type.values, constantOf, indent)} }`
     case 'list':
-      return `{ type: 'list', items: ${declarationSource(type.items, constants, indent)} }`
+      return `{ type: 'list', items: ${declarationSource(type.items, constantOf, indent)} }`
     case 'union':
       return `{\n${inner}type: 'union',\n${inner}alternatives: ${members(type.alternatives)},\n${indent}}`
     case 'object':
@@ -495,7 +487,7 @@ export function overlayTypesSource(
   const { prefix, values, declarations } = names
   const registryModule = moduleFrom(names.folder, 'overlay', 'overlay-type-declarations')
   const types = inUseOrder(set)
-  const constants = new Map(types.map(type => [type.name, constant(prefix + pascal(type.name))]))
+  const constantOf = (name: string) => constant(prefix + pascal(name))
   const parts: string[] = [
     header(source),
     [
@@ -506,10 +498,10 @@ export function overlayTypesSource(
     ].join('\n'),
   ]
   for (const type of types) {
-    const name = constantOf(constants, type.name)
+    const name = constantOf(type.name)
     const comment = type.description ? `// ${type.description}\n` : ''
     parts.push(
-      `const ${name} = graphTypeDeclaration(${declarationSource(type.value, constants, '')})\n`,
+      `const ${name} = graphTypeDeclaration(${declarationSource(type.value, constantOf, '')})\n`,
       `${comment}export type ${prefix}${pascal(type.name)} = GraphDeclaredValue<typeof ${name}>\n`,
     )
     if (type.value.type === 'enum') {
@@ -523,13 +515,13 @@ export function overlayTypesSource(
         `    subject: ${quoted(overlay.subject)},`,
         `    repeatable: ${overlay.repeatable},`,
         `    written: ${overlay.written},`,
-        `    value: ${declarationSource(overlay.value, constants, '    ')},`,
+        `    value: ${declarationSource(overlay.value, constantOf, '    ')},`,
         '  },',
         '',
       ].join('\n'),
     ),
     ...set.shared.map(name =>
-      [`  ${literalKey(name)}: {`, '    shared: true,', `    value: ${constantOf(constants, name)},`, '  },', ''].join('\n'),
+      [`  ${literalKey(name)}: {`, '    shared: true,', `    value: ${constantOf(name)},`, '  },', ''].join('\n'),
     ),
   ]
   parts.push(

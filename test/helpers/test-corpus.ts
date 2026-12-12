@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import { MICRO_SBOM_SUBJECT_KINDS } from '../../src/format/micro-sbom.generated.js'
-import { compileOverlaySet, graphSharedType } from '../../src/graph/graph-spec.js'
+import { compileOverlaySet } from '../../src/graph/graph-spec.js'
 import { MICRO_SBOM_OVERLAYS, checkGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 import { ATLAS, ATLAS_HOPS, ATLAS_REACH } from './test-atlas-docs.js'
 import { microSBOMSpecAcyclic, microSBOMSpecExtended, microSBOMSpecReadingDirect, microSBOMSpecWithout } from './test-domain.js'
@@ -49,8 +49,11 @@ function overlaySetRegistry(file: string): GraphOverlayRegistry<Record<string, u
   const set = compileOverlaySet(json, MICRO_SBOM_SUBJECT_KINDS)
   const registry: Record<string, GraphOverlayDeclaration<unknown>> = { ...MICRO_SBOM_OVERLAYS }
   for (const name of set.shared) {
-    const value = graphSharedType(set, name)
-    registry[name] = { shared: true, value }
+    const type = set.types.find(candidate => candidate.name === name)
+    if (!type) {
+      throw new Error(`The overlay set has no shared type ${name}`)
+    }
+    registry[name] = { shared: true, value: type.value }
   }
   for (const { name, subject, repeatable, value, written } of set.overlays) {
     registry[name] = { subject, repeatable, value, written }

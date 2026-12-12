@@ -742,34 +742,13 @@ function refuseSlash(name: string, where: string): void {
   }
 }
 
-export function graphOverlayType(
-  set: GraphOverlaySet,
-  name: string,
-): GraphValueType {
-  const overlay = set.overlays.find(candidate => candidate.name === name)
-  if (!overlay) {
-    throw new Error(`The overlay set has no overlay ${name}`)
-  }
-  return overlay.value
-}
-
-export function graphSharedType(
-  set: GraphOverlaySet,
-  name: string,
-): GraphValueType {
-  const type = set.shared.includes(name)
-    ? set.types.find(candidate => candidate.name === name)
-    : undefined
-  if (!type) {
-    throw new Error(`The overlay set has no shared type ${name}`)
-  }
-  return type.value
-}
-
 export function sameGraphValueType(
   x: GraphValueType,
   y: GraphValueType,
 ): boolean {
+  if (x === y) {
+    return true
+  }
   switch (x.type) {
     case 'ref':
     case 'shared':

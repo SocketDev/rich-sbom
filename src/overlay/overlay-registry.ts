@@ -88,39 +88,44 @@ export function graphReferencedSpec<Values>(
   return spec
 }
 
-export function graphSharedTypes(type: GraphValueType): Map<string, GraphValueType> {
-  return namedTypes(type, false)
+export function graphSharedTypes(type: GraphValueType): Map<string, GraphNamedValueType> {
+  return namedTypes(type, false, 'A value type')
 }
 
 function namedTypes(
   type: GraphValueType,
   refs: boolean,
-  found: Map<string, GraphValueType> = new Map(),
-): Map<string, GraphValueType> {
+  where: string,
+  found: Map<string, GraphNamedValueType> = new Map(),
+): Map<string, GraphNamedValueType> {
   switch (type.type) {
     case 'ref':
-    case 'shared':
+    case 'shared': {
+      const known = found.get(type.name)
       if (type.type === 'ref' && !refs) {
-        namedTypes(type.value, refs, found)
-      } else if (!found.has(type.name)) {
-        found.set(type.name, type.value)
-        namedTypes(type.value, refs, found)
+        namedTypes(type.value, refs, where, found)
+      } else if (!known) {
+        found.set(type.name, type)
+        namedTypes(type.value, refs, where, found)
+      } else if (!sameGraphValueType(known, type)) {
+        throw new Error(`${where} gives type ${type.name} two types`)
       }
       break
+    }
     case 'map':
-      namedTypes(type.values, refs, found)
+      namedTypes(type.values, refs, where, found)
       break
     case 'list':
-      namedTypes(type.items, refs, found)
+      namedTypes(type.items, refs, where, found)
       break
     case 'union':
       for (const alternative of type.alternatives.values()) {
-        namedTypes(alternative, refs, found)
+        namedTypes(alternative, refs, where, found)
       }
       break
     case 'object':
       for (const property of type.properties.values()) {
-        namedTypes(property, refs, found)
+        namedTypes(property, refs, where, found)
       }
       break
   }
@@ -253,45 +258,38 @@ function compileType(type: GraphTypeDeclaration, where: string): GraphValueType 
     case 'shared':
       return { type: type.type, name: type.name, value: compiledType(type.value, where) }
     case 'union': {
-      const names = Object.keys(type.alternatives).sort(compareCodeUnits)
-      if (names.length < 2) {
+      const alternatives = Object.entries(type.alternatives).sort(([x], [y]) => compareCodeUnits(x, y))
+      if (alternatives.length < 2) {
         throw new Error(`${where} has a union of fewer than two alternatives`)
       }
       return {
         type: 'union',
         alternatives: new Map(
-          names.map(name => {
+          alternatives.map(([name, alternative]) => {
             const character = graphNameBreak(name)
             if (character) {
               throw new Error(`${where} has a ${character} in alternative ${name}`)
             }
-            return [name, compiledType(declared(type.alternatives, name), where)]
+            return [name, compiledType(alternative, where)]
           }),
         ),
       }
     }
     case 'object': {
-      const names = Object.keys(type.properties)
       const required = [...(type.required ?? [])]
-      const missing = required.find(name => !names.includes(name))
+      const missing = required.find(name => !Object.hasOwn(type.properties, name))
       if (missing !== undefined) {
         throw new Error(`${where} requires member ${missing}, which its object does not have`)
       }
       return {
         type: 'object',
-        properties: new Map(names.map(name => [name, compiledType(declared(type.properties, name), where)])),
+        properties: new Map(
+          Object.entries(type.properties).map(([name, property]) => [name, compiledType(property, where)]),
+        ),
         required,
       }
     }
   }
-}
-
-function declared(types: { readonly [name: string]: GraphTypeDeclaration }, name: string): GraphTypeDeclaration {
-  const type = types[name]
-  if (type === undefined) {
-    throw new Error(`No type is declared for ${name}`)
-  }
-  return type
 }
 
 /**
@@ -308,61 +306,22 @@ export function checkGraphOverlayRegistry<Values>(registry: GraphOverlayRegistry
     if (!isGraphSharedSpec(spec) && !spec.repeatable && isGraphUnion(spec.value)) {
       throw new Error(`Overlay ${name} has a union for its value, which no record of its own holds`)
     }
-    const named = namedTypes(spec.value, true)
+    const named = namedTypes(spec.value, true, `Overlay ${name}`)
     for (const type of named.keys()) {
       refuseDeclaredName(type, `Overlay ${name} names type`)
     }
-    if (![spec.value, ...named.values()].every(unionsInOrder)) {
+    if (![spec.value, ...[...named.values()].map(type => type.value)].every(unionsInOrder)) {
       throw new Error(`Overlay ${name} has a union whose alternatives are not in code-unit order`)
     }
-    for (const [shared, type] of graphSharedTypes(spec.value)) {
-      if (!sameGraphValueType(graphReferencedSpec(registry, name, shared).value, type)) {
+    for (const [shared, type] of namedTypes(spec.value, false, `Overlay ${name}`)) {
+      if (!sameGraphValueType(graphReferencedSpec(registry, name, shared).value, type.value)) {
         throw new Error(`Overlay ${name} gives shared type ${shared} another type`)
       }
     }
-    const typed = new Map<string, GraphNamedValueType>()
-    eachNamedType(spec.value, type => {
-      const known = typed.get(type.name)
-      if (known && known !== type && !sameGraphValueType(known, type)) {
-        throw new Error(`Overlay ${name} gives type ${type.name} two types`)
-      }
-      typed.set(type.name, type)
-    })
   }
 }
 
-function eachNamedType(type: GraphValueType, visit: (type: GraphNamedValueType) => void): void {
-  switch (type.type) {
-    case 'ref':
-    case 'shared':
-      visit(type)
-      eachNamedType(type.value, visit)
-      break
-    case 'map':
-      eachNamedType(type.values, visit)
-      break
-    case 'list':
-      eachNamedType(type.items, visit)
-      break
-    case 'union':
-      type.alternatives.forEach(alternative => eachNamedType(alternative, visit))
-      break
-    case 'object':
-      type.properties.forEach(property => eachNamedType(property, visit))
-      break
-  }
-}
-
-export type MicroSBOMRegistryDeclaration = {
-  readonly [name: string]:
-    | {
-        readonly subject: MicroSBOMSubjectKind
-        readonly repeatable: boolean
-        readonly written?: boolean
-        readonly value: GraphTypeDeclaration
-      }
-    | { readonly shared: true; readonly value: GraphTypeDeclaration }
-}
+export type MicroSBOMRegistryDeclaration = GraphRegistryDeclaration<MicroSBOMSubjectKind>
 
 /** As `defineGraphOverlayRegistry`, each overlay of a micro-SBOM subject kind. */
 export function defineMicroSBOMRegistry<const R extends MicroSBOMRegistryDeclaration>(

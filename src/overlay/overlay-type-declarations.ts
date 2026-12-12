@@ -14,16 +14,18 @@ export type GraphTypeDeclaration =
     }
   | { readonly type: 'ref' | 'shared'; readonly name: string; readonly value: GraphTypeDeclaration }
 
-export type GraphEntryDeclaration =
+export type GraphEntryDeclaration<Subject extends string = string> =
   | {
-      readonly subject: string
+      readonly subject: Subject
       readonly repeatable: boolean
       readonly written?: boolean
       readonly value: GraphTypeDeclaration
     }
   | { readonly shared: true; readonly value: GraphTypeDeclaration }
 
-export type GraphRegistryDeclaration = { readonly [name: string]: GraphEntryDeclaration }
+export type GraphRegistryDeclaration<Subject extends string = string> = {
+  readonly [name: string]: GraphEntryDeclaration<Subject>
+}
 
 type Flat<T> = { [K in keyof T]: T[K] }
 
