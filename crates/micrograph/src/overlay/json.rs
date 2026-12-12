@@ -63,7 +63,6 @@ pub struct PoolMark {
 
 /// Each distinct JSON value once, its lists and objects as ids of their
 /// members, so a value many subjects hold is held once.
-#[derive(Default)]
 pub struct Pool {
     nodes: Vec<Node>,
     elements: Vec<Id>,
@@ -72,7 +71,24 @@ pub struct Pool {
     // A seed per pool keeps a document from choosing colliding values.
     seed: RandomState,
     table: HashTable<Id>,
+    // The table holds every node, or none until the next add or find.
+    indexed: bool,
     absent: Option<Id>,
+}
+
+impl Default for Pool {
+    fn default() -> Self {
+        Pool {
+            nodes: Vec::new(),
+            elements: Vec::new(),
+            members: Vec::new(),
+            strings: Interner::default(),
+            seed: RandomState::default(),
+            table: HashTable::new(),
+            indexed: true,
+            absent: None,
+        }
+    }
 }
 
 impl HeapBytes for Pool {
@@ -169,7 +185,36 @@ impl Pool {
         }
     }
 
+    /// Drops what finds a value's id, rebuilt when a value is next added or found.
+    pub fn drop_index(&mut self) {
+        self.table = HashTable::new();
+        self.indexed = false;
+    }
+
+    fn index(&mut self) {
+        if self.indexed {
+            return;
+        }
+        let Pool {
+            table,
+            nodes,
+            elements,
+            members,
+            seed,
+            ..
+        } = self;
+        let hash =
+            |&known: &Id| Pool::hash_with(seed, &Pool::shape(nodes, elements, members, known));
+        table.reserve(nodes.len(), hash);
+        for at in 0..nodes.len() {
+            let id = Id(at as u32);
+            table.insert_unique(hash(&id), id, hash);
+        }
+        self.indexed = true;
+    }
+
     fn intern(&mut self, candidate: Candidate) -> Done<Id> {
+        self.index();
         let hash = self.hash_of(&candidate);
         if let Some(&known) = self.table.find(hash, |&known| self.same(known, &candidate)) {
             return Ok(known);
@@ -279,7 +324,12 @@ impl Pool {
     }
 
     /// The id of a value held, without holding it.
-    pub fn find(&self, value: &serde_json::Value) -> Option<Id> {
+    pub fn find(&mut self, value: &serde_json::Value) -> Option<Id> {
+        self.index();
+        self.found(value)
+    }
+
+    fn found(&self, value: &serde_json::Value) -> Option<Id> {
         use serde_json::Value;
         let candidate_id = |candidate: Candidate| {
             self.table
@@ -306,14 +356,14 @@ impl Pool {
             Value::Array(elements) => {
                 let ids = elements
                     .iter()
-                    .map(|element| self.find(element))
+                    .map(|element| self.found(element))
                     .collect::<Option<Vec<_>>>()?;
                 candidate_id(Candidate::Array(&ids))
             }
             Value::Object(members) => {
                 let mut ids = members
                     .iter()
-                    .map(|(name, member)| Some((self.strings.get(name)?, self.find(member)?)))
+                    .map(|(name, member)| Some((self.strings.get(name)?, self.found(member)?)))
                     .collect::<Option<Vec<_>>>()?;
                 ids.sort_by(|(x, _), (y, _)| {
                     compare_code_units(self.strings.resolve(*x), self.strings.resolve(*y))
@@ -530,12 +580,15 @@ impl Pool {
             elements,
             members,
             seed,
+            indexed,
             ..
         } = self;
-        for id in (mark.nodes..nodes.len()).map(|at| Id(at as u32)) {
-            let hash = Pool::hash_with(seed, &Pool::shape(nodes, elements, members, id));
-            if let Ok(entry) = table.find_entry(hash, |&known| known == id) {
-                entry.remove();
+        if *indexed {
+            for id in (mark.nodes..nodes.len()).map(|at| Id(at as u32)) {
+                let hash = Pool::hash_with(seed, &Pool::shape(nodes, elements, members, id));
+                if let Ok(entry) = table.find_entry(hash, |&known| known == id) {
+                    entry.remove();
+                }
             }
         }
         nodes.truncate(mark.nodes);
@@ -778,6 +831,23 @@ mod tests {
         assert!(!pool.is_absent(dropped));
         assert_eq!(parse(&mut pool, r#"{"b":["y",[2]]}"#), dropped);
         assert_eq!(parse(&mut pool, r#"{"a":[1,"x"]}"#), kept);
+    }
+
+    #[test]
+    fn finds_and_holds_values_once_after_dropping_its_index() {
+        let mut pool = Pool::default();
+        let parse = |pool: &mut Pool, text: &str| pool.parse(text).expect("held").expect("JSON");
+        let kept = parse(&mut pool, r#"{"a":[1,"x"]}"#);
+        pool.drop_index();
+        assert_eq!(pool.find(&serde_json::json!({"a":[1,"x"]})), Some(kept));
+        pool.drop_index();
+        let mark = pool.mark();
+        let dropped = parse(&mut pool, r#"["y"]"#);
+        pool.drop_index();
+        pool.truncate(mark);
+        assert_eq!(pool.find(&serde_json::json!(["y"])), None);
+        assert_eq!(parse(&mut pool, r#"{"a":[1,"x"]}"#), kept);
+        assert_eq!(parse(&mut pool, r#"["y"]"#), dropped);
     }
 
     #[test]

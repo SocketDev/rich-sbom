@@ -676,6 +676,7 @@ pub fn load(
         ));
     }
     drop(pool);
+    values.drop_index();
     values.shrink_to_fit();
     trees.settle();
     Ok(Loaded {
