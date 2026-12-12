@@ -48,12 +48,12 @@ function status(text, kind) {
   $('live').className = `live ${kind}`
 }
 
-// An answer for a site or crossing rule no longer shown is dropped.
+// An answer for a site or crossing rule no longer shown is dropped; the start answer holds both crossings.
 async function api(path, params) {
   const { site, cross } = state
   const query = new URLSearchParams({ site, cross, ...params })
   const response = await fetch(`api/${path}?${query}`)
-  if (state.site !== site || state.cross !== cross) return undefined
+  if (state.site !== site || (path !== 'start' && state.cross !== cross)) return undefined
   if (!response.ok) throw new Error(await response.text())
   return response.json()
 }
@@ -214,15 +214,19 @@ async function loadSite() {
   state.person = undefined
   state.room = -1
   state.pinned = undefined
-  $('query').textContent = Object.entries(state.setup.queries)
-    .map(([name, query]) => `// ${name}\n${JSON.stringify(query)}`)
-    .join('\n\n')
+  showQueries()
   legend()
   people()
   resize()
   await loadRelation()
   status(state.site, 'on')
   await showPerson(state.setup.people[0]?.[0])
+}
+
+function showQueries() {
+  $('query').textContent = Object.entries(state.setup.queries[state.cross])
+    .map(([name, query]) => `// ${name}\n${JSON.stringify(query)}`)
+    .join('\n\n')
 }
 
 async function loadRelation() {
@@ -256,6 +260,7 @@ function fail(error) {
 
 segment('site', 'site', loadSite)
 segment('cross', 'cross', async () => {
+  if (state.setup) showQueries()
   await loadRelation()
   if (state.room >= 0) await showRoom(state.room)
   else await showPerson(state.person)

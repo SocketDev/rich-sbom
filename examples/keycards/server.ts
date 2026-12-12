@@ -315,7 +315,7 @@ async function sizeRelation(found: Keycards, cross: GraphCrossingEntry, run: Run
   return { run: runOf(result), pairs, triples, jsonBytes: pairs ? jsonBytes - 1 : 2 }
 }
 
-function start(found: Keycards, cross: GraphCrossingEntry) {
+function start(found: Keycards) {
   const { places, parents, order, people } = found.site
   return {
     name: found.name,
@@ -328,7 +328,7 @@ function start(found: Keycards, cross: GraphCrossingEntry) {
     timings: found.timings,
     defaultMemoryLimit: found.engine.defaultMemoryLimit,
     limits: VIEW_LIMITS,
-    queries: queries(cross),
+    queries: Object.fromEntries(CROSSINGS.map(cross => [cross, queries(cross)])),
   }
 }
 
@@ -387,7 +387,7 @@ export async function handle(found: Sites, request: IncomingMessage, response: S
     const site = await (which === 'campus' ? found.campus() : found.building())
     const run = viewRun(site, ran)
     if (path === '/api/start') {
-      json(response, start(site, cross))
+      json(response, start(site))
       return
     }
     if (path === '/api/relation') {
