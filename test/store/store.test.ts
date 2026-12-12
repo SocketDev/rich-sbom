@@ -984,7 +984,7 @@ describe('MicroSBOMStore', () => {
       '"d":[{"p":0},{"p":0,"u":true}]',
     )
     const doc: unknown = JSON.parse(text)
-    expect(await validateMicroSBOM(JSON.stringify(doc), MICRO_SBOM_OVERLAYS)).toEqual([])
+    expect(await validateMicroSBOM(text, MICRO_SBOM_OVERLAYS)).toEqual([])
     const { store: loaded } = await MicroSBOMStore.load(doc, identity)
     expect(await textOf(loaded)).toBe(text)
   })

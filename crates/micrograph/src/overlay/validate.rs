@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::util::seeded::HashMap;
+use crate::util::seeded::{HashMap, HashSet};
 
 use crate::graph::document::Problem;
 use crate::graph::layout::Layout;
@@ -42,6 +42,7 @@ struct Walk<'a> {
     by_positions: HashMap<Vec<i32>, usize>,
     deepest: usize,
     check: ValueCheck<'a>,
+    refused: HashSet<Id>,
     found: Walked,
 }
 
@@ -261,6 +262,7 @@ fn overlay_values<'a>(
             by_positions,
             deepest,
             check: ValueCheck::new(overlay),
+            refused: HashSet::default(),
             found: Walked {
                 problems: Vec::new(),
                 paths: kept.contains(&name).then(Vec::new),
@@ -291,7 +293,10 @@ fn overlay_values<'a>(
                     if let Some(paths) = &mut walk.found.paths {
                         paths.extend_from_slice(path);
                     }
-                    if let Err(error) = walk.check.check(pool, scope.read.reading.listed[k]) {
+                    let value = scope.read.reading.listed[k];
+                    if let Err(error) = walk.check.check(pool, value)
+                        && walk.refused.insert(value)
+                    {
                         walk.found.problems.push(report(&error, path));
                     }
                     break;
@@ -324,7 +329,7 @@ fn overlay_values<'a>(
 }
 
 /// The host's choices in validating.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct ValidateOptions {
     /// Checks W13, whose cost is the size of every group's tree, which an
     /// untrusted document can make far larger than itself.
@@ -359,9 +364,7 @@ pub fn validate(
         .filter_map(|extension| {
             let name = extension.declarations();
             match registry.get(name) {
-                Some(Declaration::Overlay { subject, .. }) if spec.subject(subject).is_some() => {
-                    Some((name, subject.as_str()))
-                }
+                Some(Declaration::Overlay { subject, .. }) => Some((name, subject.as_str())),
                 _ => None,
             }
         })

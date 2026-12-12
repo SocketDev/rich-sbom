@@ -47,20 +47,6 @@ pub enum Refusal {
     Fail(Fail),
 }
 
-impl Refusal {
-    pub fn budget_message(budget: Budget, limit: f64) -> String {
-        let (limit, name) = (crate::util::js::number(limit), budget.name());
-        match budget {
-            Budget::Tree => {
-                format!("The subject trees take more than the host's {name} of {limit}")
-            }
-            Budget::Item => {
-                format!("The values as read hold more than the host's {name} of {limit} items")
-            }
-        }
-    }
-}
-
 impl From<OverlayError> for Refusal {
     fn from(error: OverlayError) -> Self {
         Refusal::Overlay(error)

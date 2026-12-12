@@ -379,7 +379,7 @@ fn built_ins() -> Registry {
 fn refusal(refusal: Refusal) -> String {
     match refusal {
         Refusal::Overlay(error) => error.message(),
-        Refusal::Budget { budget, limit } => Refusal::budget_message(budget, limit),
+        Refusal::Budget { budget, limit } => format!("{} {limit}", budget.name()),
         Refusal::Fail(Fail::Record { message, .. }) => message,
         Refusal::Fail(fail) => panic!("loading failed: {fail:?}"),
     }

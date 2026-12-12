@@ -203,11 +203,15 @@ describe('the format corpus: document text', () => {
     if (parsed === null) {
       return
     }
-    const refused = field(parsed ?? field(each, 'expected'), 'refused')
+    const answer = parsed ?? field(each, 'expected')
+    const refused = field(answer, 'refused')
+    const loaded = () => MicroSBOMStore.load(JSON.parse(text(each, 'text')), identity)
     if (typeof refused === 'string') {
-      const error = await rejection(MicroSBOMStore.load(JSON.parse(text(each, 'text')), identity))
+      const error = await rejection(loaded())
       expect(error).toBeInstanceOf(GraphTextError)
       expect(error).toHaveProperty('message', refused)
+    } else if (parsed !== undefined && texts(field(answer, 'rules')).length === 0) {
+      await expect(loaded()).resolves.toBeDefined()
     }
   })
 })

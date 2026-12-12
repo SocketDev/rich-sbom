@@ -267,6 +267,17 @@ describe('validateMicroSBOM', () => {
     await expect(validated).rejects.toThrow('Document text: has a lone surrogate')
   })
 
+  it('validates a document from its bytes', async () => {
+    const bytes = new TextEncoder().encode(JSON.stringify(microSBOMDoc(reactorRecords())))
+    expect(await validateMicroSBOM(bytes, MICRO_SBOM_OVERLAYS)).toEqual([])
+  })
+
+  it('refuses bytes that are not UTF-8', async () => {
+    const validated = validateMicroSBOM(Uint8Array.of(0x5b, 0x22, 0xed, 0xa0, 0x80, 0x22, 0x5d), MICRO_SBOM_OVERLAYS)
+    await expect(validated).rejects.toThrow(GraphTextError)
+    await expect(validated).rejects.toThrow('Document text: is not UTF-8')
+  })
+
   it('reports a document that is no object as W0', async () => {
     for (const parsed of [JSON.parse('[]'), JSON.parse('null'), 'micro-sbom']) {
       expect(await validateMicroSBOM(JSON.stringify(parsed), MICRO_SBOM_OVERLAYS)).toEqual([

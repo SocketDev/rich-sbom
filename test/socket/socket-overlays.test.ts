@@ -101,8 +101,18 @@ describe('SOCKET_OVERLAYS', () => {
     const [use = []] = uses
     overlays.set('maven.scope', use, 'compile')
     const text = JSON.stringify(await overlays.document())
-    const doc: unknown[] = JSON.parse(text.replace('"compile"', '"import"'))
-    const problems = await validateMicroSBOM(JSON.stringify(doc), REGISTRY)
+    const problems = await validateMicroSBOM(text.replace('"compile"', '"import"'), REGISTRY)
+    expect(problems.map(({ rule }) => rule)).toEqual(['O3'])
+  })
+
+  it('reports a refused value once, however many subjects share it', async () => {
+    const { overlays, uses } = await withUses()
+    for (const use of uses) {
+      overlays.set('maven.scope', use, 'compile')
+    }
+    const text = JSON.stringify(await overlays.document())
+    const problems = await validateMicroSBOM(text.replace('"compile"', '"import"'), REGISTRY)
+    expect(uses.length).toBeGreaterThan(1)
     expect(problems.map(({ rule }) => rule)).toEqual(['O3'])
   })
 })

@@ -867,7 +867,7 @@ export const SCENARIOS = {
       const b = await generate(next)
       const textA = await text(a)
       const docA: unknown = JSON.parse(textA)
-      const rules = carried(rulesOf(await validateMicroSBOM(JSON.stringify(docA), HOST)))
+      const rules = carried(rulesOf(await validateMicroSBOM(textA, HOST)))
       if (rules.length) {
         failures.push(`written document breaks ${rules.join()}`)
         continue
